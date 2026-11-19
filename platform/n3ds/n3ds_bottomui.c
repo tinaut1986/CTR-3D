@@ -64,6 +64,8 @@ extern int g_dbg_depthTint;
 int g_dbg_hudAutoHide = 0;
 /* SHOW FPS (OPTIONS): the fps readout on the top screen. Saved as "showfps". */
 int g_dbg_showFps = 0;
+/* CRISP TEXT (OPTIONS): native_renderer_3ds.c owns it. Saved as "crisptext". */
+extern int g_cfg_crispText;
 #ifdef CTR_INTERNAL
 extern int g_dbg_drawMerge;
 extern int g_dbg_renderThread;
@@ -477,14 +479,16 @@ static void ui_draw_system(void)
 enum
 {
 	OPT_HUDHIDE = 0,
-	OPT_STEREO,
 	OPT_FPSCAP,
 	OPT_SHOWFPS,
-	OPT_CPU804,
+	OPT_CRISPTEXT,
 	OPT_THEME,
 	OPT_COUNT
 };
 
+/* 3D EFFECT and CPU 804 MHZ live in DEBUG > ACTIONS (owner call: no use to a
+ * player in OPTIONS). Their saved values still load in every build. */
+#ifdef CTR_INTERNAL
 static int s_isNew3DS = -1;
 
 static int ui_is_new3ds(void)
@@ -498,33 +502,21 @@ static int ui_is_new3ds(void)
 	}
 	return s_isNew3DS;
 }
+#endif
 
 /* Two columns of 151x24 cells: the four display switches, then (below the
- * SYSTEM header) CPU 804MHZ (New 3DS only) and the THEME. */
+ * SYSTEM header) the THEME. */
 static void ui_opt_rect(int i, int *x, int *y, int *w, int *h)
 {
-	int slot = 0;
-
 	*w = 151;
 	*h = 24;
-	if (i <= OPT_SHOWFPS)
+	if (i <= OPT_CRISPTEXT)
 	{
 		*x = 6 + ((i & 1) * 157);
 		*y = 44 + ((i >> 1) * 27);
 		return;
 	}
-	if (i == OPT_CPU804)
-	{
-		if (!ui_is_new3ds())
-		{
-			*w = 0; /* no cell on an Old 3DS: nothing to hit */
-		}
-	}
-	else
-	{
-		slot = ui_is_new3ds() ? 1 : 0;
-	}
-	*x = 6 + (slot * 157);
+	*x = 6;
 	*y = 114;
 }
 
@@ -539,6 +531,8 @@ enum
 	ACT_SDLOG,
 	ACT_DEPTHTINT,
 	ACT_CAPTURE,
+	ACT_STEREO,
+	ACT_CPU804,
 	ACT_COUNT
 };
 
@@ -553,13 +547,13 @@ static void ui_sub_rect(int i, int *x, int *y, int *w, int *h)
 	*h = DBG_SUB_H;
 }
 
-/* Two columns of tall buttons (>= 24 px touch targets). */
+/* Two columns of tall buttons (>= 24 px touch targets), five rows. */
 static void ui_act_rect(int i, int *x, int *y, int *w, int *h)
 {
 	*x = (i & 1) ? 162 : 4;
-	*y = CONTENT_Y + 30 + ((i >> 1) * 38);
+	*y = CONTENT_Y + 30 + ((i >> 1) * 31);
 	*w = 154;
-	*h = 34;
+	*h = 28;
 }
 
 /* ITEMS page: two rows of  [<] [ name ] [>] [ACTION]  (give, hit). */
@@ -1253,6 +1247,7 @@ static void ui_draw_option(int i, const char *label, const char *stateText, u16 
 	ui_text(x + 6, y + 13, 1, vcol, stateText);
 }
 
+#ifdef CTR_INTERNAL
 static const char *ui_stereo_text(void)
 {
 	if (g_dbg_stereo == 2)
@@ -1261,6 +1256,7 @@ static const char *ui_stereo_text(void)
 	}
 	return ui_onoff(g_dbg_stereo);
 }
+#endif
 
 /* FRAME SKIP: OFF (60 whenever a frame fits), AUTO (60 / 30 / 20, adaptive;
  * shows the rate in force) or 30 (retail). */
@@ -1289,34 +1285,26 @@ static void ui_draw_options(void)
 {
 	static const char *const help[OPT_COUNT][2] = {
 		{ "WITH THE MAP TAB UP THE RACE HUD MOVES HERE", "AND LEAVES THE TOP SCREEN CLEAR." },
-		{ "USES THE CONSOLE 3D SLIDER. AUTO TURNS IT", "OFF WHEN THE GAME RUNS SLOW." },
 		{ "AUTO PICKS THE FRAME RATE THE CONSOLE CAN", "HOLD; 30 LOCKS IT; OFF DRAWS EVERY FRAME." },
 		{ "FPS COUNTER ON THE TOP SCREEN, TOP CENTRE.", "" },
-		{ "NEW 3DS ONLY. OFF SHOWS HOW THE GAME RUNS", "ON AN OLD 3DS." },
+		{ "GAME TEXT RESIZED TO THE PIXELS OF THE 3DS", "SCREEN. OFF = THE SCALED PS1 TEXT." },
 		{ "COLOURS OF THIS SCREEN: CRASH, NITRO, TNT", "AND OXIDE. TAP TO CHANGE." },
 	};
 	static const char *const helpEs[OPT_COUNT][2] = {
 		{ "CON LA PESTANA MAPA, EL HUD DE CARRERA PASA", "AQUI Y LA PANTALLA SUPERIOR QUEDA LIBRE." },
-		{ "USA EL CONTROL 3D DE LA CONSOLA. AUTO LO", "APAGA SI EL JUEGO VA LENTO." },
 		{ "AUTO ELIGE EL RITMO QUE AGUANTA LA CONSOLA;", "30 LO FIJA; OFF DIBUJA TODOS LOS FRAMES." },
 		{ "CONTADOR DE FPS ARRIBA, EN EL CENTRO.", "" },
-		{ "SOLO NEW 3DS. APAGADO MUESTRA COMO VA EL", "JUEGO EN UNA OLD 3DS." },
+		{ "TEXTO AJUSTADO A LOS PIXELES DE LA 3DS.", "OFF = EL TEXTO PS1 ESCALADO." },
 		{ "COLORES DE ESTA PANTALLA: CRASH, NITRO, TNT", "Y OXIDE. TOCA PARA CAMBIAR." },
 	};
 	char c[32];
-	const int newConsole = ui_is_new3ds();
 
 	ui_header(32, TR("DISPLAY", "PANTALLA"), NULL);
 	ui_draw_option(OPT_HUDHIDE, TR("AUTO-HIDE HUD", "HUD AUTOOCULTO"), ui_onoff(g_dbg_hudAutoHide), g_dbg_hudAutoHide ? COL_GOOD : TH->faint);
-	ui_draw_option(OPT_STEREO, TR("3D EFFECT", "EFECTO 3D"), ui_stereo_text(), g_dbg_stereo ? COL_TEXT : TH->faint);
 	ui_draw_option(OPT_FPSCAP, TR("FRAME SKIP", "SALTO DE FRAMES"), ui_fpscap_text(), COL_TEXT);
 	ui_draw_option(OPT_SHOWFPS, TR("SHOW FPS", "VER FPS"), ui_onoff(g_dbg_showFps), g_dbg_showFps ? COL_GOOD : TH->faint);
+	ui_draw_option(OPT_CRISPTEXT, TR("CRISP TEXT", "TEXTO NITIDO"), ui_onoff(g_cfg_crispText), g_cfg_crispText ? COL_GOOD : TH->faint);
 	ui_header(102, TR("SYSTEM", "SISTEMA"), NULL);
-	/* CPU 804 MHZ is a New 3DS switch; an Old 3DS has no clock-up, so it has no cell. */
-	if (newConsole)
-	{
-		ui_draw_option(OPT_CPU804, "CPU 804 MHZ", ui_onoff(N3DS_SpeedupEnabled()), N3DS_SpeedupEnabled() ? COL_GOOD : TH->faint);
-	}
 	snprintf(c, sizeof(c), "< %s >", TH->name);
 	ui_draw_option(OPT_THEME, TR("THEME", "TEMA"), c, COL_ACCENT);
 	ui_header(145, TR("HELP", "AYUDA"), NULL);
@@ -1617,6 +1605,21 @@ static void ui_act_label(int i, const char **name, const char **state, u16 *col)
 	case ACT_SDLOG: *name = TR("LOG TO SD", "LOG A LA SD"); on = g_dbg_sdLog; break;
 	case ACT_DEPTHTINT: *name = TR("DEPTH TINT", "TINTE PROFUNDIDAD"); on = g_dbg_depthTint; break;
 	case ACT_CAPTURE: *name = TR("CAPTURE", "CAPTURA"); *state = TR("SCREEN + DATA", "PANTALLA + DATOS"); return;
+	case ACT_STEREO:
+		*name = TR("3D EFFECT", "EFECTO 3D");
+		*state = ui_stereo_text();
+		*col = g_dbg_stereo ? COL_BTN_ON : COL_BTN_OFF;
+		return;
+	case ACT_CPU804:
+		*name = "CPU 804 MHZ";
+		if (!ui_is_new3ds())
+		{
+			*state = TR("NEW 3DS ONLY", "SOLO NEW 3DS");
+			*col = COL_BTN_OFF;
+			return;
+		}
+		on = N3DS_SpeedupEnabled();
+		break;
 	case ACT_O3DSSIM:
 		*name = "OLD 3DS SIM";
 		on = (N3DS_O3dsSimActive() != 0);
@@ -1925,19 +1928,6 @@ static void ui_press_option(int i)
 		g_dbg_hudAutoHide ^= 1;
 		N3DS_ConfigSet("hudhide", g_dbg_hudAutoHide);
 		break;
-	case OPT_STEREO:
-		/* Old 3DS / 2DS (and the simulation): AUTO -> ON -> OFF -> AUTO. A New
-		 * 3DS keeps its two states (a 2 left by the simulation reads as ON). */
-		if (N3DS_FramePaceOldClass())
-		{
-			g_dbg_stereo = (g_dbg_stereo == 2) ? 1 : (g_dbg_stereo == 1) ? 0 : 2;
-		}
-		else
-		{
-			g_dbg_stereo = g_dbg_stereo ? 0 : 1;
-		}
-		N3DS_ConfigSet("stereo", g_dbg_stereo);
-		break;
 	case OPT_FPSCAP:
 		/* AUTO -> 30 -> OFF -> AUTO. */
 		g_dbg_frameCap = (g_dbg_frameCap + 1) % 3;
@@ -1947,13 +1937,9 @@ static void ui_press_option(int i)
 		g_dbg_showFps ^= 1;
 		N3DS_ConfigSet("showfps", g_dbg_showFps);
 		break;
-	case OPT_CPU804:
-		if (s_isNew3DS > 0)
-		{
-			N3DS_SetSpeedup(!N3DS_SpeedupEnabled());
-			N3DS_ConfigSet("cpu804", N3DS_SpeedupEnabled());
-			ui_set_msg(N3DS_SpeedupEnabled() ? TR("CPU 804MHZ", "CPU 804MHZ") : TR("OLD 3DS SPEED: SLOWER", "VELOCIDAD OLD 3DS: MAS LENTO"));
-		}
+	case OPT_CRISPTEXT:
+		g_cfg_crispText ^= 1;
+		N3DS_ConfigSet("crisptext", g_cfg_crispText);
 		break;
 	case OPT_THEME:
 		s_theme = (s_theme + 1) % UI_THEMES;
@@ -2050,6 +2036,27 @@ static void ui_press_action(int i)
 	case ACT_CAPTURE:
 		N3DS_DebugLinkRequestCapture();
 		ui_set_msg(TR("CAPTURING...", "CAPTURANDO..."));
+		break;
+	case ACT_STEREO:
+		/* Old 3DS / 2DS (and the simulation): AUTO -> ON -> OFF -> AUTO. A New
+		 * 3DS keeps its two states (a 2 left by the simulation reads as ON). */
+		if (N3DS_FramePaceOldClass())
+		{
+			g_dbg_stereo = (g_dbg_stereo == 2) ? 1 : (g_dbg_stereo == 1) ? 0 : 2;
+		}
+		else
+		{
+			g_dbg_stereo = g_dbg_stereo ? 0 : 1;
+		}
+		N3DS_ConfigSet("stereo", g_dbg_stereo);
+		break;
+	case ACT_CPU804:
+		if (ui_is_new3ds())
+		{
+			N3DS_SetSpeedup(!N3DS_SpeedupEnabled());
+			N3DS_ConfigSet("cpu804", N3DS_SpeedupEnabled());
+			ui_set_msg(N3DS_SpeedupEnabled() ? TR("CPU 804MHZ", "CPU 804MHZ") : TR("OLD 3DS SPEED: SLOWER", "VELOCIDAD OLD 3DS: MAS LENTO"));
+		}
 		break;
 	case ACT_DEPTHTINT:
 		N3DS_QueueDumpReq("depthtint");

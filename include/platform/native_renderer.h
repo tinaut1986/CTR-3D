@@ -64,4 +64,19 @@ void NativeRenderer_FeedbackBlurTile(float dstX0, float dstY0, float dstX1, floa
 #define NATIVE_PAUSEBG_MARK1 0xE1B0u
 #define NATIVE_PAUSEBG_MARK2 0x6B60u
 
+/*
+ * Font glyphs (game/DecalFont.c), same idiom on a POLY_GT4's pad2/pad3: the
+ * quad is one character of the game's own font. The 3DS renderer may draw it
+ * from a copy of the glyph resampled to its exact on-screen size and sampled
+ * 1:1 (OPTIONS > CRISP TEXT, native_renderer_3ds.c N3DS_Glyph*), instead of
+ * point-sampling the PSX texels at the 0.625 px/unit the top screen gives
+ * them. DecalHUD_DrawPolyGT4 clears both fields, so only DecalFont sets them.
+ */
+#define NATIVE_FONTGLYPH_MARK1 0xF0A7u
+#define NATIVE_FONTGLYPH_MARK2 0x6C1Fu
+/* What the OT walk (native_gpu.c, POLY_GT4) writes into GrVertex._p0/_p1 of a
+ * marked glyph's vertices, 3DS builds only. */
+#define NATIVE_GLYPH_VERTEX_TAG0 ((s8)0x5A)
+#define NATIVE_GLYPH_VERTEX_TAG1 ((s8)0x3C)
+
 #endif

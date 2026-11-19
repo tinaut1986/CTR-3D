@@ -402,6 +402,28 @@ void N3DS_C3DSetColorDoubling(int enable);
  * across this boundary like every other enum here. Deduped internally;
  * takes effect at the next recorded draw. */
 void N3DS_C3DSetBlendMode(int blendMode);
+/* Not a PS1 mode: straight alpha over (src*a + dst*(1-a)), for the sharp-text
+ * glyphs, whose texels carry 4-bit coverage instead of a punch-through bit. */
+#define N3DS_BLEND_GLYPH_ALPHA 5
+
+/*
+ * Sharp-text glyph texture (OPTIONS > CRISP TEXT; native_renderer_3ds.c owns
+ * the cache and packing). One 256x256 GPU_RGBA4 texture, allocated on first
+ * use; the renderer writes glyphs straight into its Morton-tiled storage
+ * (same 8x8 tile layout as the atlases) and flushes before the frame is drawn.
+ * Bound through N3DS_C3DBindAtlas(N3DS_GLYPH_ATLAS), so merge segments and the
+ * stereo journal carry it like any atlas. Returns NULL if it cannot be
+ * allocated (the caller then keeps the PSX path).
+ */
+#define N3DS_GLYPH_ATLAS   0xF0
+#define N3DS_GLYPH_TEX_DIM 256
+uint16_t *N3DS_GlyphTex_Storage(void);
+void N3DS_GlyphTex_Flush(void);
+/* Game units per top-screen panel pixel, horizontally, from the live projection
+ * (1.6 at a 512-wide display in 4:3 or REAL wide). */
+float N3DS_UiPsxPerPx(void);
+/* Game X at the top screen's left edge (the projection window's left; -64 in REAL wide). */
+float N3DS_UiWinLeft(void);
 
 /* Depth-WRITE mask only (the LEQUAL test stays on). Translucent content must
  * test but not write; see N3DS_MergeEmit in native_renderer_3ds.c. NOT deduped
