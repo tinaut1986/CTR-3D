@@ -520,6 +520,7 @@ global_variable short s_btmfWinDbg[4];
  * (N3DS_BtmHudSlot) through its own window, exactly like the FPS overlay does for itself.
  */
 #define N3DS_BTMH_RUN_CAP 384
+#define N3DS_BTMH_NOBOX 0x100 /* N3DS_BtmHudAppend group flag: drawn with the group, left out of its box */
 #define N3DS_BTMH_MAX_SEGS 96
 global_variable N3DS_Vertex s_btmhRunVerts[N3DS_BTMH_RUN_CAP];
 global_variable int s_btmhRunUsed = 0;
@@ -3955,7 +3956,8 @@ internal void N3DS_BtmHudCloseRun(void)
 	else
 	{
 		N3DS_MergeSegment *seg = &s_btmhSegs[s_btmhSegCount];
-		const int g = s_btmhRunGroup;
+		const int g = s_btmhRunGroup & 0xFF;
+		const int noBox = (s_btmhRunGroup & N3DS_BTMH_NOBOX) != 0;
 		int k;
 
 		seg->blendMode = (u8)s_btmhRunBlend;
@@ -3966,7 +3968,7 @@ internal void N3DS_BtmHudCloseRun(void)
 		s_btmhSegGroup[s_btmhSegCount] = (u8)g;
 		s_btmhSegCount++;
 
-		for (k = 0; k < s_btmhRunUsed; k++)
+		for (k = 0; noBox ? 0 : (k < s_btmhRunUsed); k++)
 		{
 			const short vx = (short)s_btmhRunVerts[k].x;
 			const short vy = (short)s_btmhRunVerts[k].y;
@@ -3992,6 +3994,9 @@ internal void N3DS_BtmHudCloseRun(void)
 	s_btmhRunAtlas = -1;
 }
 
+/* group | N3DS_BTMH_NOBOX: drawn with the group, through its window, but left out of the group's
+ * source box -- for the juiced-wumpa shine, which comes and goes and is wider than the piece it sits
+ * behind, so counting it would rescale the whole bottom HUD each time it appears. */
 internal N3DS_Vertex *N3DS_BtmHudAppend(int group, int blendMode, int doubling, int atlas)
 {
 	N3DS_Vertex *dst;
@@ -4013,6 +4018,44 @@ internal N3DS_Vertex *N3DS_BtmHudAppend(int group, int blendMode, int doubling, 
 	dst = &s_btmhRunVerts[s_btmhRunUsed];
 	s_btmhRunUsed += 3;
 	return dst;
+}
+
+/*
+ * The juiced-wumpa shine (PKTDEPTH_UI_STAMP_HUDSHINE: UI_Weapon_DrawBG's bursts behind the fruit
+ * and the held item, #23) is marked as a class of its own, not as a HUD group, so it never went
+ * below with the HUD and stayed alone on the top screen when AUTO-HIDE took the HUD away there.
+ * Each burst belongs to the group whose latched box centre is nearest to it: the fruit
+ * (N3DS_BTMH_G_WUMPA) or the held item (N3DS_BTMH_G_WEAPON). Only groups drawn last frame count
+ * (the 1P HUD exists); returns 0 otherwise, and the shine keeps its top-screen-only path.
+ */
+internal int N3DS_BtmHudShineGroup(const GrVertex *tri)
+{
+	extern int NativeWide_UiShiftX(int x);
+	static const int groups[2] = {4 /* N3DS_BTMH_G_WUMPA */, 6 /* N3DS_BTMH_G_WEAPON */};
+	const int cx = NativeWide_UiShiftX(((int)tri[0].x + (int)tri[1].x + (int)tri[2].x) / 3);
+	const int cy = ((int)tri[0].y + (int)tri[1].y + (int)tri[2].y) / 3;
+	int best = 0;
+	int bestD = 0x7FFFFFFF;
+	int i;
+
+	for (i = 0; i < 2; i++)
+	{
+		const int g = groups[i];
+
+		if (s_btmhHasBox[g] && (s_btmhIdle[g] <= 1))
+		{
+			const int dx = cx - ((s_btmhBox[g][0] + s_btmhBox[g][2]) / 2);
+			const int dy = cy - ((s_btmhBox[g][1] + s_btmhBox[g][3]) / 2);
+			const int d = (dx * dx) + (dy * dy);
+
+			if (d < bestD)
+			{
+				bestD = d;
+				best = g;
+			}
+		}
+	}
+	return best;
 }
 
 /*
@@ -7780,6 +7823,7 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 				N3DS_Vertex *uiDst;
 				N3DS_GlyphQuad glyphQuad;
 				int isGlyph = 0;
+				int shineGroup = 0;
 
 				/* Bottom-screen minimap: the resolver stamps the map block's
 				 * primitives one below the pin (see the s_btmm* block); peel
@@ -7804,6 +7848,27 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 					/* Sharp text: the glyph draws from its resampled copy (see N3DS_GlyphPrepare). */
 					uiDst = N3DS_UiOrderAppend(N3DS_BLEND_GLYPH_ALPHA, 1, N3DS_GLYPH_ATLAS);
 					isGlyph = (uiDst != NULL);
+				}
+				else if (g_dbg_btmMap && (triVerts[0].emitOrdinal == PKTDEPTH_UI_STAMP_HUDSHINE) && ((shineGroup = N3DS_BtmHudShineGroup(triVerts)) != 0))
+				{
+					/* Juiced-wumpa shine (#23): goes below with its group (outside the group's box,
+					 * at the group's own depth so the piece drawn after it still covers it), and
+					 * stays on the top screen only while the HUD does. */
+					N3DS_Vertex *btmDst = N3DS_BtmHudAppend(shineGroup | N3DS_BTMH_NOBOX, s_currentBlendMode, untextured ? 0 : 1, atlasIdx);
+
+					if (btmDst != NULL)
+					{
+						const s16 groupZ = (s16)((int)(PKTDEPTH_UI_STAMP_BTMHUD_BASE + (u32)shineGroup) - 32768);
+						int k;
+
+						N3DS_ConvertTriangleVerts(btmDst, triVerts, untextured, cellX, cellY, pixelBaseU, pixelBaseV, originU, originV);
+						for (k = 0; k < 3; k++)
+						{
+							btmDst[k].z = groupZ;
+							btmDst[k].w = groupZ;
+						}
+					}
+					uiDst = N3DS_BottomUi_HudBelowWanted() ? NULL : N3DS_UiOrderAppend(s_currentBlendMode, untextured ? 0 : 1, atlasIdx);
 				}
 				else
 				{
