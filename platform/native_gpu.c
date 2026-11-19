@@ -6926,6 +6926,17 @@ int NativeUiHud_ExtrasWanted(void)
  * mode: with the map on the bottom screen, the top screen's map slot is empty,
  * so the speedometer is the better retail-shaped default there. Retail (and
  * PC) boot to map mode; Triangle still toggles. */
+int NativeUiMap_TabShown(void)
+{
+#if defined(__3DS__)
+	extern int N3DS_BottomUi_MapTabActive(void);
+
+	return NativeUiMap_RouteActive() && N3DS_BottomUi_MapTabActive();
+#else
+	return 0;
+#endif
+}
+
 int NativeUiMap_BootHudFlags(void)
 {
 #if defined(__3DS__)
