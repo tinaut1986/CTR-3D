@@ -135,6 +135,13 @@ void DecalHUD_DrawPolyGT4(struct Icon *icon, s16 posX, s16 posY, struct PrimMem 
 	setXY4CompilerHack(p, (u16)posX, posY, rightX, posY, (u16)posX, bottomY, rightX, bottomY);
 	setIconUV(p, icon);
 
+#ifdef CTR_NATIVE
+	// pad2/pad3 carry the font-glyph mark (NATIVE_FONTGLYPH_MARK1/2); primMem is reused
+	// every frame, so clear it here and let DecalFont set it on its own glyphs.
+	p->pad2 = 0;
+	p->pad3 = 0;
+#endif
+
 	if (transparency)
 	{
 		setTransparency(p, transparency);

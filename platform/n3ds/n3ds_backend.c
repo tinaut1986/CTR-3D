@@ -513,9 +513,11 @@ void N3DS_EarlyInit(void)
 		extern int g_dbg_stereo;
 		extern int g_dbg_hudAutoHide;
 		extern int g_dbg_showFps;
+		extern int g_cfg_crispText;
 
 		g_dbg_hudAutoHide = N3DS_ConfigGet("hudhide", g_dbg_hudAutoHide);
 		g_dbg_showFps = N3DS_ConfigGet("showfps", g_dbg_showFps);
+		g_cfg_crispText = (N3DS_ConfigGet("crisptext", g_cfg_crispText) != 0) ? 1 : 0;
 		/* AUTO 3D by default on an Old 3DS / 2DS (and in the simulation): the
 		 * right eye yields when it alone costs the frame its cap. A saved
 		 * choice wins either way. */
@@ -3849,8 +3851,62 @@ void N3DS_C3DSetColorDoubling(int enable)
 	C3D_DirtyTexEnv(env);
 }
 
+static C3D_Tex s_glyphTex;
+static int s_glyphTexState = 0; /* 0 = not tried, 1 = live, -1 = allocation failed */
+
+u16 *N3DS_GlyphTex_Storage(void)
+{
+	if (s_glyphTexState == 0)
+	{
+		char msg[96];
+
+		if (C3D_TexInit(&s_glyphTex, N3DS_GLYPH_TEX_DIM, N3DS_GLYPH_TEX_DIM, GPU_RGBA4))
+		{
+			/* Sampled 1:1 by construction: nearest keeps every texel exact. */
+			C3D_TexSetFilter(&s_glyphTex, GPU_NEAREST, GPU_NEAREST);
+			C3D_TexSetWrap(&s_glyphTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+			memset(s_glyphTex.data, 0, s_glyphTex.size);
+			s_glyphTexState = 1;
+		}
+		else
+		{
+			s_glyphTexState = -1;
+		}
+		snprintf(msg, sizeof(msg), "[GLYPH] texture %s (linear free %lu KiB)", (s_glyphTexState > 0) ? "allocated" : "FAILED",
+		         (unsigned long)(linearSpaceFree() / 1024));
+		N3DS_DebugLog(msg);
+	}
+	return (s_glyphTexState > 0) ? (u16 *)s_glyphTex.data : NULL;
+}
+
+void N3DS_GlyphTex_Flush(void)
+{
+	if (s_glyphTexState > 0)
+	{
+		N3DS_FlushDcache(s_glyphTex.data, s_glyphTex.size);
+	}
+}
+
+float N3DS_UiPsxPerPx(void)
+{
+	return s_uiPsxPerPx;
+}
+
+float N3DS_UiWinLeft(void)
+{
+	return s_uiWinL;
+}
+
 void N3DS_C3DBindAtlas(int atlasIndex)
 {
+	if (atlasIndex == N3DS_GLYPH_ATLAS)
+	{
+		if (s_glyphTexState > 0)
+		{
+			C3D_TexBind(0, &s_glyphTex);
+		}
+		return;
+	}
 	if ((atlasIndex < 0) || (atlasIndex >= s_atlasCount))
 	{
 		return;
@@ -5594,6 +5650,11 @@ void N3DS_C3DSetBlendMode(int blendMode)
 	case 4:
 	{ /* BM_ADD_QUATER_SOURCE: dst + 0.25*src, via constant color = 0.25 */
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_CONSTANT_COLOR, GPU_ONE, GPU_ONE, GPU_ZERO);
+		break;
+	}
+	case N3DS_BLEND_GLYPH_ALPHA:
+	{ /* sharp-text glyphs: straight alpha over */
+		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ZERO);
 		break;
 	}
 	}
