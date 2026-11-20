@@ -180,7 +180,9 @@ CIA over the sim title, the normal one over the normal). The consoles' IPs chang
 
 Both configs always contain the updater. `makerom` and `bannertool` are committed
 in `platform/n3ds/tools/bin/` (from `../zelda-tmc-3ds`), which is also how CI gets
-them. The updater's libcurl/mbedTLS/jansson come from the devkitPro portlibs when
+them. They are Linux binaries: on Windows `package-cia.sh` uses the fixed makerom
+from `tools/fetch-makerom.sh` (devkitPro's makerom.exe 0.19.0 drops the minor version,
+3DSGuy/Project_CTR#169) and devkitPro's bannertool.exe. The updater's libcurl/mbedTLS/jansson come from the devkitPro portlibs when
 those include jansson, else the pinned sources are built once into
 `build-update-deps/` by `platform/n3ds/tools/build_update_deps.py` (needs network).
 

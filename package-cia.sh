@@ -54,6 +54,18 @@ find_tool() {
         if [[ -x "${dir}/${name}" ]]; then echo "${dir}/${name}"; return; fi
     done
 }
+# Windows: devkitPro's makerom.exe 0.19.0 drops the title version's minor number
+# (3DSGuy/Project_CTR#169: 0.3.3 becomes 0.0.3) and the committed tools are Linux binaries, so
+# use the fixed makerom from tools/fetch-makerom.sh and devkitPro's bannertool.exe (MAKEROM /
+# BANNERTOOL still win). No fallback to devkitPro's makerom.exe.
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+        if [[ -z "${MAKEROM:-}" ]]; then
+            MAKEROM="$(sh tools/fetch-makerom.sh)" || { echo "ERROR: tools/fetch-makerom.sh failed (no fixed makerom)." >&2; exit 1; }
+        fi
+        BANNERTOOL="${BANNERTOOL:-${DEVKITPRO}/tools/bin/bannertool.exe}"
+        ;;
+esac
 MAKEROM="$(find_tool makerom "${MAKEROM:-}")"
 BANNERTOOL="$(find_tool bannertool "${BANNERTOOL:-}")"
 [[ -n "${MAKEROM}" && -n "${BANNERTOOL}" ]] || { echo "ERROR: makerom/bannertool not found (set MAKEROM / BANNERTOOL)." >&2; exit 1; }
