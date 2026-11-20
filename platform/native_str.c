@@ -187,17 +187,17 @@ internal s32 NativeSTR_Sign10(u32 value)
 	return (value & 0x200) ? (s32)value - 0x400 : (s32)value;
 }
 
-internal s32 NativeSTR_Clamp8(s32 value)
+/* Clamp to 0..255; one instruction on the ARM11 (USAT). */
+static inline __attribute__((always_inline)) s32 NativeSTR_Sat8(s32 value)
 {
-	if (value < 0)
-	{
-		return 0;
-	}
-	if (value > 255)
-	{
-		return 255;
-	}
-	return value;
+#if defined(__arm__) && defined(__ARM_ARCH) && (__ARM_ARCH >= 6)
+	s32 r;
+
+	__asm__("usat %0, #8, %1" : "=r"(r) : "r"(value));
+	return r;
+#else
+	return (value < 0) ? 0 : ((value > 255) ? 255 : value);
+#endif
 }
 
 internal u16 NativeSTR_NegateMdecCode(u16 code)
@@ -211,7 +211,7 @@ internal u16 NativeSTR_NegateMdecCode(u16 code)
  * first version rebuilt a 48-bit window from memory on every peek, and the AC decoder peeked
  * once per Huffman group: up to 17 rebuilds for one long code, most of the preview's ~48 ms a
  * frame on an Old 3DS, #3.) */
-internal void NativeSTR_FillBits(struct NativeSTRBitReader *br)
+static inline __attribute__((always_inline)) void NativeSTR_FillBits(struct NativeSTRBitReader *br)
 {
 	while (br->bufBits <= 16)
 	{
@@ -238,20 +238,21 @@ internal void NativeSTR_InitBits(struct NativeSTRBitReader *br, const u8 *data, 
 	NativeSTR_FillBits(br);
 }
 
-/* 1..16 bits. */
-internal u32 NativeSTR_PeekBits(struct NativeSTRBitReader *br, s32 count)
+/* 1..17 bits (17 are always buffered). */
+static inline __attribute__((always_inline)) u32 NativeSTR_PeekBits(struct NativeSTRBitReader *br, s32 count)
 {
 	return br->buf >> (32 - count);
 }
 
-internal void NativeSTR_SkipBits(struct NativeSTRBitReader *br, s32 count)
+/* 1..17 bits. */
+static inline __attribute__((always_inline)) void NativeSTR_SkipBits(struct NativeSTRBitReader *br, s32 count)
 {
 	br->buf <<= count;
 	br->bufBits -= count;
 	NativeSTR_FillBits(br);
 }
 
-internal u32 NativeSTR_ReadBits(struct NativeSTRBitReader *br, s32 count)
+static inline __attribute__((always_inline)) u32 NativeSTR_ReadBits(struct NativeSTRBitReader *br, s32 count)
 {
 	u32 value = NativeSTR_PeekBits(br, count);
 
@@ -309,16 +310,22 @@ internal s32 NativeSTR_ReadAcCode(struct NativeSTRBitReader *br, u16 *outCode)
 		break;
 	}
 
+	/* prefix + index + sign is at most 12 + 4 + 1 = 17 bits, all in one peek and one skip. */
 	group = &s_acGroups[g];
-	NativeSTR_SkipBits(br, group->prefixBits);
-	if (group->indexBits != 0)
 	{
-		index = NativeSTR_ReadBits(br, group->indexBits);
-	}
+		const u32 w17 = NativeSTR_PeekBits(br, 17);
+		const s32 hasSign = (group->values[0] != NATIVE_STR_END_OF_BLOCK) ? 1 : 0;
+		const s32 used = group->prefixBits + group->indexBits;
 
-	if (group->values[0] != NATIVE_STR_END_OF_BLOCK)
-	{
-		sign = NativeSTR_ReadBits(br, 1);
+		if (group->indexBits != 0)
+		{
+			index = (w17 >> (17 - used)) & ((1u << group->indexBits) - 1u);
+		}
+		if (hasSign)
+		{
+			sign = (w17 >> (16 - used)) & 1u;
+		}
+		NativeSTR_SkipBits(br, used + hasSign);
 	}
 
 	if (index >= group->valueCount)
@@ -648,9 +655,9 @@ internal s32 NativeSTR_DecodeMacroblock(struct NativeSTRBitReader *br, s32 quant
 						break;
 					}
 					luma = lumaRow[px & 7];
-					r = NativeSTR_Clamp8(luma + rAdd);
-					g = NativeSTR_Clamp8(luma - gSub);
-					b = NativeSTR_Clamp8(luma + bAdd);
+					r = NativeSTR_Sat8(luma + rAdd);
+					g = NativeSTR_Sat8(luma - gSub);
+					b = NativeSTR_Sat8(luma + bAdd);
 					s_str.rgb555[dstY * s_str.width + dstX] = (u16)((r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10));
 				}
 			}

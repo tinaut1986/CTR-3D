@@ -161,6 +161,15 @@ static void MM_TrackSelect_Video_DrawNativePreview(RECT *r, int srcX, int srcY)
 	*ot = (u32)CtrGpu_PrimToOTLink24(prim);
 	u32 *nextPrim = DISPLAY_Blur_SubFunc(prim, &tile[0]);
 	((POLY_FT4 *)nextPrim - 1)->tag = CtrGpu_PackOTTag(oldTag, 0x09000000);
+	// DISPLAY_Blur_SubFunc makes semi-transparent quads (code 0x2f, for the blur). The video's
+	// texels never carry the STP bit (native_str.c writes plain RGB555), so on the PS1 they
+	// draw opaque either way -- and retail's MoveImage copy is opaque too. Drawn semi-
+	// transparent, the 3DS renderer decoded the video page twice a frame (once per STP pass)
+	// for a second pass that draws nothing (#3); opaque (0x2d) decodes it once.
+	for (POLY_FT4 *p = (POLY_FT4 *)prim; p < (POLY_FT4 *)nextPrim; p++)
+	{
+		p->code = 0x2d;
+	}
 	gGT->backBuffer->primMem.cursor = nextPrim;
 }
 #endif
