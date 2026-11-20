@@ -2540,14 +2540,24 @@ void N3DS_BottomUi_Frame(const struct N3DS_BottomUiGameInfo *gi)
 		}
 	}
 	{
-		/* The frame cap and AUTO 3D change on their own (OPTIONS shows both). */
+		/* The frame cap and AUTO 3D change on their own (OPTIONS shows the cap, DEBUG the 3D).
+		 * Only those tabs repaint for it: on the MAPA tab a slow Old 3DS flips AUTO back and
+		 * forth all race long, and every repaint costs a full bottom frame (#17). Opening the
+		 * tab repaints anyway. */
 		static int s_paceSig = -1;
 		const int paceSig = (N3DS_FramePaceFlipVBlanks() * 2) + N3DS_FramePaceStereoSuppressed();
 
 		if (paceSig != s_paceSig)
 		{
 			s_paceSig = paceSig;
-			s_dirty = 1;
+#ifdef CTR_INTERNAL
+			if ((tab == TAB_OPTIONS) || (tab == TAB_DEBUG))
+#else
+			if (tab == TAB_OPTIONS)
+#endif
+			{
+				s_dirty = 1;
+			}
 		}
 	}
 	{

@@ -675,7 +675,19 @@ int N3DS_CopyDisplayedTopFrame(unsigned char *dstRGB, int dstW, int dstH);
  * frame, so leaving a window matrix in place would project every following top
  * frame through it. */
 int N3DS_BottomPass_Wanted(int mapDrawing);
-int N3DS_BottomPass_Begin(void);
+/*
+ * Low-rate race HUD (#17): with allowCache set, Begin may draw the LAST bottom
+ * frame back (a GPU copy taken at this frame's begin, N3DS_BottomCacheCopy)
+ * instead of the UI picture, and then cover `patch` (x, y, w, h in panel px,
+ * w <= 0 for none: where the last frame's clock was) with the UI picture again.
+ * Returns 2 when it did that -- the caller then draws only what must stay live
+ * (the race clock) -- 1 for a full frame (clear + UI picture: draw everything),
+ * 0 when nothing is drawn. A full frame is forced at least every ~66 ms (15 Hz),
+ * and whenever the UI picture changed or no copy was taken.
+ */
+#define N3DS_BOTTOM_FULL 1
+#define N3DS_BOTTOM_CACHED 2
+int N3DS_BottomPass_Begin(int allowCache, const float *patch);
 void N3DS_BottomMapDraw_Begin(float left, float right, float top, float bottom);
 void N3DS_BottomMapDraw_SetWindow(float left, float right, float top, float bottom);
 void N3DS_BottomPass_End(void);
