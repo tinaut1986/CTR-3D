@@ -307,14 +307,35 @@ static void NativeOptions_RefreshLabels(void)
 		stateWidth = NativeOptions_VisibleLen(text->stateOn);
 	}
 
-	for (s32 i = 0; i < OPT_TOGGLE_COUNT; i++)
+	/* Two columns. RectMenu centres every row on its own, so rows of different lengths left the
+	 * names and values zigzagging down the box (owner-caught: unreadable). Every row is padded to
+	 * the SAME visible length -- the widest name + space + value of this menu -- with the value
+	 * right-aligned in it: the font is monospace, so equal lengths centre to the same left edge,
+	 * names start in one column and values end in one column. */
 	{
-		NativeOptions_Compose(s_optLabelBuf[i], OPT_LABEL_MAX, text->toggleName[i], *s_optToggles[i].flag ? text->stateOn : text->stateOff, stateWidth);
-		sdata->lngStrings[s_optToggles[i].lngSlot] = s_optLabelBuf[i];
-	}
+		s32 rowWidth = NativeOptions_VisibleLen(text->languageName) + 1 + text->langNameWidth;
 
-	NativeOptions_Compose(s_optLabelBuf[OPT_TOGGLE_COUNT], OPT_LABEL_MAX, text->languageName, text->langNames[s_optLangIndex], text->langNameWidth);
-	sdata->lngStrings[LNG_UNUSED_0E9] = s_optLabelBuf[OPT_TOGGLE_COUNT];
+		for (s32 i = 0; i < OPT_TOGGLE_COUNT; i++)
+		{
+			const s32 w = NativeOptions_VisibleLen(text->toggleName[i]) + 1 + stateWidth;
+
+			if (w > rowWidth)
+			{
+				rowWidth = w;
+			}
+		}
+
+		for (s32 i = 0; i < OPT_TOGGLE_COUNT; i++)
+		{
+			NativeOptions_Compose(s_optLabelBuf[i], OPT_LABEL_MAX, text->toggleName[i], *s_optToggles[i].flag ? text->stateOn : text->stateOff,
+			                      rowWidth - NativeOptions_VisibleLen(text->toggleName[i]) - 1);
+			sdata->lngStrings[s_optToggles[i].lngSlot] = s_optLabelBuf[i];
+		}
+
+		NativeOptions_Compose(s_optLabelBuf[OPT_TOGGLE_COUNT], OPT_LABEL_MAX, text->languageName, text->langNames[s_optLangIndex],
+		                      rowWidth - NativeOptions_VisibleLen(text->languageName) - 1);
+		sdata->lngStrings[LNG_UNUSED_0E9] = s_optLabelBuf[OPT_TOGGLE_COUNT];
+	}
 }
 
 static void NativeOptions_MenuProc(struct RectMenu *menu)
