@@ -160,6 +160,7 @@ AccessControlInfo:
    - fs:USER
    - gsp::Gpu
    - hid:USER
+   - mcu::HWC # battery percentage on the bottom screen (MCUHWC_GetBatteryLevel)
    - http:C
    - ir:rst
    - ir:u

@@ -331,6 +331,27 @@ static int ui_text(int x, int y, int scale, u16 c, const char *s)
 	return x;
 }
 
+/* ui_text without the drop shadow, for text over a coloured fill (battery). */
+static void ui_text_flat(int x, int y, u16 c, const char *s)
+{
+	for (; *s != '\0'; s++, x += 6)
+	{
+		const u8 *g = ui_glyph(*s);
+		int row, col;
+
+		for (row = 0; row < 7; row++)
+		{
+			for (col = 0; col < 5; col++)
+			{
+				if (g[row] & (0x10 >> col))
+				{
+					ui_rect(x + col, y + row, 1, 1, c);
+				}
+			}
+		}
+	}
+}
+
 static int ui_text_w(int scale, const char *s)
 {
 	return (int)strlen(s) * 6 * scale;
@@ -415,8 +436,11 @@ static void ui_tab_icon(int id, int x, int y, u16 c)
 #undef R
 }
 
-/* Battery, wifi and clock at the right of the bar. Polled by Frame (s_sys*). */
+/* Battery, wifi and clock at the right of the bar. Polled by Frame (s_sys*).
+ * s_sysPercent: 0..100 from the MCU (mcu::HWC), else the PTM level (0..5) * 20,
+ * -1 when neither service is available. */
 static int s_sysBattery = 5, s_sysCharging = 0, s_sysWifi = 0, s_sysPtm = 0;
+static int s_sysMcu = 0, s_sysPercent = -1;
 static char s_sysClock[8] = "--:--";
 static int ui_poll_system(void);
 
@@ -424,30 +448,38 @@ static void ui_draw_system(void)
 {
 	const u16 frame = COL_LABEL, dim = TH->faint;
 	const int cy = 13;
-	const int bx = 299, by = cy - 4;
-	const int wx = bx - 16;
+	/* Battery: 25x13 body (room for "100" in the 5x7 font) and a 2x5 nub; the
+	 * charging bolt sits just left of it. */
+	const int bw = 25, bh = 13;
+	const int bx = UI_W - 4 - bw - 2, by = cy - 6;
+	const int wx = bx - 9 - 12;
 	int i;
 
-	ui_rect(bx, by, 15, 1, frame);
-	ui_rect(bx, by + 7, 15, 1, frame);
-	ui_rect(bx, by, 1, 8, frame);
-	ui_rect(bx + 14, by, 1, 8, frame);
-	ui_rect(bx + 15, by + 2, 2, 4, frame);
-	if (s_sysPtm)
+	ui_rect(bx, by, bw, 1, frame);
+	ui_rect(bx, by + bh - 1, bw, 1, frame);
+	ui_rect(bx, by, 1, bh, frame);
+	ui_rect(bx + bw - 1, by, 1, bh, frame);
+	ui_rect(bx + bw, by + 4, 2, 5, frame);
+	if (s_sysPercent >= 0)
 	{
-		const int w = (s_sysBattery * 11) / 5;
-		const u16 fill = s_sysCharging ? RGB(90, 210, 120)
-		                 : (s_sysBattery <= 1) ? RGB(230, 80, 60)
-		                 : (s_sysBattery == 2) ? RGB(235, 190, 70)
-		                                       : RGB(110, 205, 130);
+		const int pct = (s_sysPercent > 100) ? 100 : s_sysPercent;
+		const int w = (pct * (bw - 4) + 50) / 100;
+		const u16 fill = s_sysCharging ? RGB(60, 160, 90)
+		                 : (pct <= 15) ? RGB(190, 60, 45)
+		                 : (pct <= 30) ? RGB(190, 145, 40)
+		                               : RGB(70, 155, 90);
+		char num[4];
 
 		if (w > 0)
 		{
-			ui_rect(bx + 2, by + 2, w, 4, fill);
+			ui_rect(bx + 2, by + 2, w, bh - 4, fill);
 		}
+		snprintf(num, sizeof(num), "%d", pct);
+		/* centred; the glyphs are 5 wide on a 6 px advance */
+		ui_text_flat(bx + ((bw - (ui_text_w(1, num) - 1)) / 2), by + 3, RGB(255, 255, 255), num);
 		if (s_sysCharging)
 		{
-			/* plugged in: a lightning bolt over the battery (5x8, bit 4 = left) */
+			/* plugged in: a lightning bolt left of the battery (5x8, bit 4 = left) */
 			static const u8 bolt[8] = { 0x03, 0x06, 0x0C, 0x1E, 0x07, 0x06, 0x0C, 0x18 };
 			int row, col;
 
@@ -457,7 +489,7 @@ static void ui_draw_system(void)
 				{
 					if (bolt[row] & (0x10 >> col))
 					{
-						ui_rect(bx + 5 + col, by + row, 1, 1, RGB(255, 245, 160));
+						ui_rect(bx - 7 + col, by + 2 + row, 1, 1, RGB(255, 245, 160));
 					}
 				}
 			}
@@ -465,7 +497,7 @@ static void ui_draw_system(void)
 	}
 	else
 	{
-		ui_rect(bx + 5, by + 3, 4, 2, dim);
+		ui_rect(bx + 9, by + 5, 7, 2, dim);
 	}
 	for (i = 0; i < 3; i++)
 	{
@@ -1226,10 +1258,12 @@ static void ui_draw_map(void)
 	ui_rect(0, CONTENT_Y, UI_W, UI_H - CONTENT_Y, COL_MAPBG);
 	if (!g_dbg_btmMap || !s_mapLive)
 	{
+		/* inside the frame (y 89..150) the fruit, both lines and their shadow take
+		 * 38 rows: start at 101 to leave 12 above and below. */
 		ui_cell(60, 86, 200, 68, COL_PANEL, COL_EDGE);
-		ui_wumpa(UI_W / 2 - 4, 94);
-		ui_text_c(UI_W / 2, 110, 1, COL_TEXT, g_dbg_btmMap ? TR("NO MAP NOW", "SIN MAPA AHORA") : TR("MINIMAP ON THE TOP SCREEN", "MAPA EN LA PANTALLA SUPERIOR"));
-		ui_text_c(UI_W / 2, 124, 1, COL_LABEL,
+		ui_wumpa(UI_W / 2 - 4, 101);
+		ui_text_c(UI_W / 2, 117, 1, COL_TEXT, g_dbg_btmMap ? TR("NO MAP NOW", "SIN MAPA AHORA") : TR("MINIMAP ON THE TOP SCREEN", "MAPA EN LA PANTALLA SUPERIOR"));
+		ui_text_c(UI_W / 2, 131, 1, COL_LABEL,
 		          g_dbg_btmMap ? TR("IT SHOWS HERE DURING A RACE", "SE VE AQUI DURANTE UNA CARRERA") : TR("SWITCHED OFF IN DEBUG", "DESACTIVADO EN DEBUG"));
 	}
 }
@@ -2365,6 +2399,7 @@ void N3DS_BottomUi_Init(void)
 	}
 	s_es = (lang == CFG_LANGUAGE_ES);
 	s_sysPtm = R_SUCCEEDED(ptmuInit());
+	s_sysMcu = R_SUCCEEDED(mcuHwcInit());
 	ui_poll_system();
 
 	s_dirty = 1;
@@ -2379,7 +2414,7 @@ void N3DS_BottomUi_Init(void)
  * clock is local time. */
 static int ui_poll_system(void)
 {
-	int bat = s_sysBattery, chg = s_sysCharging;
+	int bat = s_sysBattery, chg = s_sysCharging, pct = -1;
 	const int wifi = (int)osGetWifiStrength();
 	char clk[8] = "--:--";
 	time_t tt = time(NULL);
@@ -2398,13 +2433,25 @@ static int ui_poll_system(void)
 		{
 			chg = c;
 		}
+		pct = bat * 20;
+	}
+	if (s_sysMcu)
+	{
+		u8 p = 0;
+
+		if (R_SUCCEEDED(MCUHWC_GetBatteryLevel(&p)))
+		{
+			pct = (p > 100) ? 100 : p;
+		}
 	}
 	if (tm != NULL)
 	{
 		snprintf(clk, sizeof(clk), "%02d:%02d", tm->tm_hour, tm->tm_min);
 	}
-	changed = (bat != s_sysBattery) || (chg != s_sysCharging) || (wifi != s_sysWifi) || (strcmp(clk, s_sysClock) != 0);
+	changed = (bat != s_sysBattery) || (chg != s_sysCharging) || (pct != s_sysPercent) || (wifi != s_sysWifi) ||
+	          (strcmp(clk, s_sysClock) != 0);
 	s_sysBattery = bat;
+	s_sysPercent = pct;
 	s_sysCharging = chg;
 	s_sysWifi = wifi;
 	memcpy(s_sysClock, clk, sizeof(clk));
