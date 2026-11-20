@@ -120,7 +120,7 @@ Or just `./build3ds.sh`, which configures if needed and builds both outputs: `bu
 
 `./build3ds.sh --release` builds the production configuration (`CTR_INTERNAL=OFF`, `build-3ds-release/`), which is what a GitHub release ships. Versions come from git (`platform/n3ds/tools/version.sh`, tags `vX.Y.Z`); the game checks GitHub for newer releases from the Updater tab on the bottom screen and installs them itself. See `CLAUDE.md` for the release procedure.
 
-On Windows, run both commands from devkitPro's MSYS2 shell using the `msys` `cmake` and `make` packages, not the mingw ones. From plain Git Bash the cross-compiler fails with a temporary-file error.
+On Windows, run the `cmake` commands from devkitPro's MSYS2 shell using the `msys` `cmake` and `make` packages, not the mingw ones: from plain Git Bash the cross-compiler fails with a temporary-file error. `./build3ds.sh` works from either shell (from Git Bash it runs itself again in devkitPro's MSYS2). On Windows `package-cia.sh` packages the CIA with a fixed makerom fetched once by `tools/fetch-makerom.sh` (devkitPro's makerom.exe 0.19.0 drops the version's minor number) and devkitPro's bannertool.exe.
 
 ## PC builds (Windows and Linux)
 
