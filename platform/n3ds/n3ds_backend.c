@@ -5337,7 +5337,14 @@ static void N3DS_BottomWindow(float left, float right, float top, float bottom)
  * segments to draw (the caller passes that). */
 int N3DS_BottomPass_Wanted(int mapDrawing)
 {
-	return mapDrawing || N3DS_BottomUi_NeedsPaint();
+	/* One more frame after the map/HUD stop (end of a race): it draws the UI picture alone,
+	 * so the panel does not keep the race's last frame -- a half-animated position number
+	 * included -- until the map is declared gone 90 frames later. */
+	static int s_lastMapDrawing = 0;
+	const int wasDrawing = s_lastMapDrawing;
+
+	s_lastMapDrawing = mapDrawing;
+	return mapDrawing || wasDrawing || N3DS_BottomUi_NeedsPaint();
 }
 
 /*
