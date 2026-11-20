@@ -4408,12 +4408,20 @@ internal void N3DS_DrawUiPass(void)
  * it draws nothing, so a toggle flip or a menu frame cannot leave stale
  * segments for the next frame.
  */
+/* Low-rate race HUD (#17, N3DS_BottomPass_Begin): where the clock group was drawn on
+ * the last bottom frame (panel px x, y, w, h; w = 0 for none). A cached frame covers
+ * it with the UI picture before drawing the clock again. */
+#define N3DS_BTMH_G_CLOCK 3
+global_variable float s_btmClockPatch[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
 internal void N3DS_DrawBottomMapPass(void)
 {
 	int mapActive;
 	int fpsActive;
 	int hudActive;
 	int active;
+	int passMode = 0;
+	int cachedPass = 0;
 
 	N3DS_BtmMapCloseRun();
 	N3DS_BtmFpsCloseRun();
@@ -4444,8 +4452,12 @@ internal void N3DS_DrawBottomMapPass(void)
 	 * top screen at record time, so on another tab they are simply not shown. */
 	N3DS_BottomUi_MapLive(mapActive);
 	active = (mapActive || fpsActive || hudActive) && N3DS_BottomUi_MapTabActive();
-	if (N3DS_BottomPass_Wanted(active) && N3DS_BottomPass_Begin())
+	/* Cached frames (only in a race with the HUD below: everything but the clock is
+	 * the last frame's) draw nothing but the clock; see N3DS_BottomPass_Begin. */
+	if (N3DS_BottomPass_Wanted(active) && ((passMode = N3DS_BottomPass_Begin(active && mapActive && hudActive, s_btmClockPatch)) != 0))
 	{
+		cachedPass = (passMode == N3DS_BOTTOM_CACHED);
+		s_btmClockPatch[2] = 0.0f; /* set again below if this frame draws the clock */
 		const int dspW = (s_projectionDispW > 0) ? s_projectionDispW : 512;
 		const int dspH = (s_projectionDispH > 0) ? s_projectionDispH : 216;
 		/* Begin()'s window: the map's fitted window when the map is on screen;
@@ -4555,7 +4567,7 @@ internal void N3DS_DrawBottomMapPass(void)
 			int i;
 
 			N3DS_BottomMapDraw_Begin((float)wl, (float)wr, (float)wt, (float)wb);
-			for (i = 0; i < s_btmmSegCount; i++)
+			for (i = 0; cachedPass ? 0 : (i < s_btmmSegCount); i++)
 			{
 				const N3DS_MergeSegment *seg = &s_btmmSegs[i];
 				const int wantWrite = ((seg->blendMode != 0) && g_dbg_fxNoDepthWrite) ? 0 : 1;
@@ -4575,7 +4587,7 @@ internal void N3DS_DrawBottomMapPass(void)
 				N3DS_C3DDrawTriangles(seg->baseVertex, seg->vertCount / 3);
 			}
 
-			if (fpsActive)
+			if (fpsActive && !cachedPass)
 			{
 					/* FPS overlay through its OWN window: one display's worth
 				 * of units across the panel = the text renders at its
@@ -4625,6 +4637,14 @@ internal void N3DS_DrawBottomMapPass(void)
 				int order;
 
 				N3DS_BtmHudLayout(dspW, dspH, rect, present);
+				if (present[N3DS_BTMH_G_CLOCK])
+				{
+					/* Layout rects are in the content area, under the tab bar. */
+					s_btmClockPatch[0] = rect[N3DS_BTMH_G_CLOCK][0];
+					s_btmClockPatch[1] = rect[N3DS_BTMH_G_CLOCK][1] + (float)N3DS_BOTTOM_TAB_H;
+					s_btmClockPatch[2] = rect[N3DS_BTMH_G_CLOCK][2];
+					s_btmClockPatch[3] = rect[N3DS_BTMH_G_CLOCK][3];
+				}
 				for (order = 0; order < (int)PKTDEPTH_UI_HUD_GROUPS - 1; order++)
 				{
 					float fl, fr, ft, fb;
@@ -4637,7 +4657,7 @@ internal void N3DS_DrawBottomMapPass(void)
 					}
 					g = (order == 0) ? N3DS_BTMH_G_LISTBAR : order;
 
-					if (!present[g])
+					if (!present[g] || (cachedPass && (g != N3DS_BTMH_G_CLOCK)))
 					{
 						continue;
 					}

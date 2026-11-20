@@ -3253,6 +3253,8 @@ static void N3DS_FBBlurCopyTarget(C3D_RenderTarget *target, C3D_Tex *tex)
 }
 
 /* Frame begin, before the clears (N3DS_C3DBeginFrame). */
+static void N3DS_BottomCacheCopy(void); /* #17, with the bottom pass below */
+
 static void N3DS_FBBlurCopyPrevious(void)
 {
 	const int lastStereo = s_fbBlurLastStereo;
@@ -3449,6 +3451,7 @@ void N3DS_C3DBeginFrame(void)
 	/* Before the clears: the colour buffer still holds the frame just
 	 * presented, which the clock blur draws back (see above). */
 	N3DS_FBBlurCopyPrevious();
+	N3DS_BottomCacheCopy();
 	/* Depth clears to FAR. Mtx_OrthoTilt maps LARGER vertex z to SMALLER
 	 * stored depth (verified empirically, see below), so far = max. */
 	C3D_RenderTargetClear(s_renderTarget, C3D_CLEAR_ALL, 0x000000FF, 0x00FFFFFF);
@@ -5214,6 +5217,105 @@ static C3D_Mtx s_bottomSavedProjection;
 static C3D_Tex s_bottomUiTex;
 static int s_bottomUiTexReady = 0;
 
+/*
+ * Low-rate race HUD (#17). Drawing the whole bottom pass (the UI picture, the
+ * map and every HUD group, ~20-30 draws) cost ~0.3 ms of CPU a frame on a New
+ * 3DS and ~1 ms on an Old one, for content that only needs ~15 Hz -- except the
+ * race clock. Between full frames the pass draws the previous bottom frame back
+ * from a GPU copy (VRAM to VRAM, like the clock blur's), covers where the clock
+ * was with the UI picture, and draws the clock alone.
+ *
+ * The copy is taken at frame begin, before any bottom clear, from the bottom
+ * target's colour buffer -- which holds the last bottom frame drawn, whether or
+ * not the previous frame drew one (an untouched target is not cleared). It is
+ * only queued on frames that will use it: N3DS_BottomCacheCopy predicts the
+ * cadence the same way Begin decides it. Layout of the copy: as the blur's
+ * (240x320 RGBA8 tiles, rotated; memory row a = panel x, column c = 239 -
+ * panel y), into a 256x512 texture.
+ */
+#define N3DS_BTMCACHE_TEX_W 256
+#define N3DS_BTMCACHE_TEX_H 512
+#define N3DS_BTMCACHE_FULL_VBLANKS 4 /* a full bottom frame at least every 4 vblanks: 15 Hz */
+int g_dbg_btmLowRate = 1; /* dumpreq `btmrate 0|1` */
+static C3D_Tex s_btmCacheTex;
+static int s_btmCacheState = 0;   /* 0 not allocated, 1 ready, -1 refused */
+static int s_btmCacheCopied = 0;  /* this frame's begin queued the copy */
+static int s_btmEverDrawn = 0;    /* the bottom target holds a frame of ours */
+static int s_btmSinceFull = 1000; /* bottom frames since the last full one */
+static u32 s_btmStats[6];         /* full, cached, then why full: not allowed, no copy, new picture, due: [BTMRATE] log */
+
+/* Will this frame's bottom pass, if it is a cached one, be allowed? Same test as Begin's. */
+static int N3DS_BottomCacheDue(void)
+{
+	const int vb = N3DS_FramePaceFlipVBlanks();
+
+	return ((s_btmSinceFull + 1) * ((vb > 0) ? vb : 1)) < N3DS_BTMCACHE_FULL_VBLANKS;
+}
+
+/* Frame begin, beside the blur copy and before every clear. */
+static void N3DS_BottomCacheCopy(void)
+{
+	s_btmCacheCopied = 0;
+	if (!g_dbg_btmLowRate || !s_btmEverDrawn || (s_renderTargetBottom == NULL) || !N3DS_BottomCacheDue())
+	{
+		return;
+	}
+	if (s_btmCacheState == 0)
+	{
+		s_btmCacheState = -1;
+		if (C3D_TexInitVRAM(&s_btmCacheTex, N3DS_BTMCACHE_TEX_W, N3DS_BTMCACHE_TEX_H, GPU_RGBA8))
+		{
+			C3D_TexSetFilter(&s_btmCacheTex, GPU_NEAREST, GPU_NEAREST);
+			C3D_TexSetWrap(&s_btmCacheTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+			s_btmCacheState = 1;
+		}
+		N3DS_DebugLog((s_btmCacheState > 0) ? "[BTMRATE] copy texture ready (512 KB VRAM)" : "[BTMRATE] no VRAM for the copy: bottom screen stays full rate");
+	}
+	if (s_btmCacheState <= 0)
+	{
+		return;
+	}
+	{
+		/* One tile row: 240/8 tiles x 256 bytes in, the same plus a 2-tile gap out (see the blur's copy). */
+		const u32 lineBytes = (240u / 8u) * 256u;
+		const u32 gapBytes = ((N3DS_BTMCACHE_TEX_W - 240u) / 8u) * 256u;
+
+		GX_TextureCopy((u32 *)s_renderTargetBottom->frameBuf.colorBuf, GX_BUFFER_DIM(lineBytes >> 4, 0), (u32 *)s_btmCacheTex.data,
+		               GX_BUFFER_DIM(lineBytes >> 4, gapBytes >> 4), lineBytes * (320u / 8u), GX_TRANSFER_RAW_COPY(1));
+	}
+	s_btmCacheCopied = 1;
+}
+
+/* One quad over panel rect (x0, y0)-(x1, y1) (panel px, window 0..320 x 0..240),
+ * far depth, plain opaque copy of the bound texture's (u0, v0)-(u1, v1)
+ * numerators (/2048). The four corners take their u and v separately because
+ * the cache texture is rotated: there u follows panel y and v panel x. */
+static void N3DS_BottomQuad(s16 x0, s16 y0, s16 x1, s16 y1, const s16 u[4], const s16 v[4])
+{
+	/* Corners: 0 = (x0, y0), 1 = (x0, y1), 2 = (x1, y1), 3 = (x1, y0). */
+	N3DS_Vertex q[6];
+	int i, base;
+
+	q[0].x = x0; q[0].y = y0; q[0].u = u[0]; q[0].v = v[0];
+	q[1].x = x0; q[1].y = y1; q[1].u = u[1]; q[1].v = v[1];
+	q[2].x = x1; q[2].y = y1; q[2].u = u[2]; q[2].v = v[2];
+	q[3] = q[0];
+	q[4] = q[2];
+	q[5].x = x1; q[5].y = y0; q[5].u = u[3]; q[5].v = v[3];
+	for (i = 0; i < 6; i++)
+	{
+		q[i].z = -32768;
+		q[i].w = N3DS_DEPTH_TOPMOST;
+		q[i].r = q[i].g = q[i].b = 255;
+		q[i]._pad = 0;
+	}
+	base = N3DS_C3DAppendVertices(q, 6);
+	if (base >= 0)
+	{
+		N3DS_C3DDrawTriangles(base, 2);
+	}
+}
+
 static u32 N3DS_BottomTransferFlags(void)
 {
 	/* BGR8 panel (N3DS_BottomUi_Init) <- RGBA8 target. GX_TRANSFER_FMT_RGB8 is
@@ -5243,10 +5345,11 @@ int N3DS_BottomPass_Wanted(int mapDrawing)
  * drawn, no target is in use) if the target or the texture is unavailable --
  * the UI then stays on the last picture the CPU blit put up at boot.
  */
-int N3DS_BottomPass_Begin(void)
+int N3DS_BottomPass_Begin(int allowCache, const float *patch)
 {
 	const unsigned short *tiled;
 	int firstUpload = 0;
+	int cached;
 	static const float zeroVec[2][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}};
 
 	if (s_bottomTargetFailed || !s_frameOpen)
@@ -5325,6 +5428,70 @@ int N3DS_BottomPass_Begin(void)
 	Mtx_Copy(&s_bottomSavedProjection, &s_projection);
 	N3DS_BottomWindow(0.0f, 320.0f, 0.0f, 240.0f);
 
+	/* Low-rate race HUD: the last bottom frame back, unless the picture changed,
+	 * no copy was taken, or a full frame is due (N3DS_BottomCacheDue, the test the
+	 * copy was queued on). */
+	cached = allowCache && g_dbg_btmLowRate && s_btmCacheCopied && (tiled == NULL) && N3DS_BottomCacheDue();
+	s_btmEverDrawn = 1;
+	if (!cached)
+	{
+		/* Why this one is full (first reason that applies). */
+		const int why = !(allowCache && g_dbg_btmLowRate) ? 2 : !s_btmCacheCopied ? 3 : (tiled != NULL) ? 4 : 5;
+
+		s_btmStats[why]++;
+	}
+	if (((s_btmStats[0] + s_btmStats[1]) % 1024u) == 1023u)
+	{
+		char line[128];
+
+		snprintf(line, sizeof(line), "[BTMRATE] full=%lu cached=%lu | full because: off/not race=%lu no copy=%lu new picture=%lu due=%lu",
+		         (unsigned long)s_btmStats[0], (unsigned long)s_btmStats[1], (unsigned long)s_btmStats[2], (unsigned long)s_btmStats[3],
+		         (unsigned long)s_btmStats[4], (unsigned long)s_btmStats[5]);
+		N3DS_DebugLog(line);
+		memset(s_btmStats, 0, sizeof(s_btmStats));
+	}
+	if (cached)
+	{
+		/* Corner order (x0,y0), (x0,y1), (x1,y1), (x1,y0); panel (x, y) samples
+		 * c = 240 - y (u = 8c) and a = x (v = 2048 - 4a). */
+		static const s16 cu[4] = {1920, 0, 0, 1920};
+		static const s16 cv[4] = {2048, 2048, 768, 768};
+
+		s_btmSinceFull++;
+		s_btmStats[1]++;
+		N3DS_C3DSetColorDoubling(0);
+		N3DS_C3DSetBlendMode(0);
+		N3DS_C3DSetDepthWrite(1);
+		C3D_TexBind(0, &s_btmCacheTex);
+		N3DS_BottomQuad(0, 0, 320, 240, cu, cv);
+		if ((patch != NULL) && (patch[2] > 0.0f) && (patch[3] > 0.0f))
+		{
+			/* Where the last frame's clock was: the UI picture again, one pixel wider all round. */
+			int x0 = (int)patch[0] - 1, y0 = (int)patch[1] - 1;
+			int x1 = (int)(patch[0] + patch[2]) + 2, y1 = (int)(patch[1] + patch[3]) + 2;
+			s16 pu[4], pv[4];
+
+			x0 = (x0 < 0) ? 0 : x0;
+			y0 = (y0 < 0) ? 0 : y0;
+			x1 = (x1 > 320) ? 320 : x1;
+			y1 = (y1 > 240) ? 240 : y1;
+			if ((x1 > x0) && (y1 > y0))
+			{
+				/* The UI texture is unrotated, 512x256: u = 4x, v = 2048 - 8y. */
+				pu[0] = pu[1] = (s16)(4 * x0);
+				pu[2] = pu[3] = (s16)(4 * x1);
+				pv[0] = pv[3] = (s16)(2048 - (8 * y0));
+				pv[1] = pv[2] = (s16)(2048 - (8 * y1));
+				C3D_TexBind(0, &s_bottomUiTex);
+				N3DS_BottomQuad((s16)x0, (s16)y0, (s16)x1, (s16)y1, pu, pv);
+			}
+		}
+		N3DS_BottomUi_NoteGpuOwned();
+		return N3DS_BOTTOM_CACHED;
+	}
+	s_btmSinceFull = 0;
+	s_btmStats[0]++;
+
 	/* The UI picture: one quad over the texture's full 512x256 (the picture is
 	 * its top-left 320x240; the rest is off-panel). V FLIP as everywhere in
 	 * this renderer: the image's top row (memory row 0) is V = 2048 (see the
@@ -5363,7 +5530,7 @@ int N3DS_BottomPass_Begin(void)
 		}
 	}
 	N3DS_BottomUi_NoteGpuOwned();
-	return 1;
+	return N3DS_BOTTOM_FULL;
 }
 
 /* The minimap's pass: the content area only (under the tab bar). `left..bottom`
@@ -6247,6 +6414,12 @@ unsigned int N3DS_ReadButtons(void)
 					g_dbg_fbBlurFlip = (word[10] == ' ') ? (atoi(&word[11]) & 3) : 0;
 					snprintf(msg, sizeof(msg), "[CTR-3DS] fbblurflip: %d", g_dbg_fbBlurFlip);
 					N3DS_DebugLog(msg);
+				}
+				else if (strncmp(word, "btmrate", 7) == 0)
+				{
+					/* #17 low-rate race HUD on the bottom screen (default ON): 'btmrate 0' draws every frame in full. */
+					g_dbg_btmLowRate = (word[7] == ' ') ? ((atoi(&word[8]) != 0) ? 1 : 0) : !g_dbg_btmLowRate;
+					N3DS_DebugLog(g_dbg_btmLowRate ? "[BTMRATE] ON (full bottom frame at 15 Hz, the clock every frame)" : "[BTMRATE] off (every bottom frame in full)");
 				}
 				else if (strncmp(word, "fbblur", 6) == 0)
 				{
