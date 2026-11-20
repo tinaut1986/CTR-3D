@@ -172,6 +172,10 @@ export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM
 ./build3ds.sh --o3ds-sim         # also ctr3d-o3dssim.cia: Old-3DS simulation (title 0x5A2C4, legacy 80MB, 268 MHz)
 ```
 
+On Windows `./build3ds.sh` runs from devkitPro's MSYS2 shell or from Git Bash (there it
+runs itself again in devkitPro's MSYS2, which sets `DEVKITPRO` itself); plain `make`/`cmake --build`
+only from devkitPro's MSYS2.
+
 Off a `release/*` branch the version reads `0.0.0-dev`, and AM refuses it over an
 installed 0.1.0 as a downgrade (`install write failed (d8e08027)`): build with
 `CTR_VERSION=0.1.0`. `SITE INSTALL` only accepts the running title's CIA (the sim

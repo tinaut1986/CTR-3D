@@ -29,6 +29,25 @@
 # against the wrong directory.
 cd "$(dirname "$(readlink -f "$0")")" || exit 2
 
+# Windows: devkitPro's make and compilers only work from devkitPro's own MSYS2 shell. Run from another one (Git
+# Bash), they get no environment ("Cannot create temporary file in C:\WINDOWS\"), so the script runs itself again
+# there, with the variables it and package-cia.sh read passed on by hand (that shell's login drops the rest).
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+        if [[ ! -d /opt/devkitpro ]]; then
+            DKP_BASH="${DEVKITPRO:-C:/devkitpro}/msys2/usr/bin/bash.exe"
+            [[ -x "$DKP_BASH" ]] || { echo "build3ds.sh: devkitPro's MSYS2 shell not found ($DKP_BASH)" >&2; exit 1; }
+            FWD=()
+            for v in CTR_CHANNEL CTR_VERSION UPDATE_DEPS_ROOT O3DS_MEM MAKEROM BANNERTOOL BANNER_PNG BANNER_WAV \
+                     APP_SYSTEM_MODE_EXT APP_SYSTEM_MODE; do
+                [[ -n "${!v+x}" ]] && FWD+=("$v=${!v}")
+            done
+            exec "$DKP_BASH" -lc 'cd "$(cygpath -u "$1")" && shift && exec env "$@"' _ "$(cygpath -m "$PWD")" \
+                "${FWD[@]}" ./build3ds.sh "$@"
+        fi
+        ;;
+esac
+
 BUILD=build-3ds
 INTERNAL=ON
 DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"

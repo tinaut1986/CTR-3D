@@ -60,6 +60,8 @@ find_tool() {
 # BANNERTOOL still win). No fallback to devkitPro's makerom.exe.
 case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*)
+        # /opt/devkitpro exists only inside devkitPro's MSYS2; from Git Bash it is the Windows path.
+        [[ -d "${DEVKITPRO}" ]] || DEVKITPRO=C:/devkitpro
         if [[ -z "${MAKEROM:-}" ]]; then
             MAKEROM="$(sh tools/fetch-makerom.sh)" || { echo "ERROR: tools/fetch-makerom.sh failed (no fixed makerom)." >&2; exit 1; }
         fi
