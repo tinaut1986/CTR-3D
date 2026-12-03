@@ -687,6 +687,23 @@ void AA_EndEvent_DisplayTime(s16 driverId, s16 timeOffsetFrames)
 
 	s16 totalTextWidth = DecalFont_GetLineWidth(sdata->lngStrings[LNG_TOTAL], FONT_BIG);
 
+#ifdef CTR_NATIVE
+	{
+		// The box's left edge is taken from "TOTAL", but the lap rows above it put their label
+		// (LNG_LAP, then the lap number one character to its right) in the same right-aligned
+		// column (UI_DrawRaceClock). "LAP 1" fits inside "TOTAL"; the PAL labels selectable in
+		// OPTIONS > LANGUAGE ("VUELTA 1", "TOUR 1"...) can be wider and ran out of the box on
+		// the left. Widen it to the wider label; its right edge stays where it was.
+		const s16 lapFontType = (gGT->numLaps > 3) ? FONT_SMALL : FONT_BIG;
+		const s16 lapLabelWidth = DecalFont_GetLineWidth(sdata->lngStrings[LNG_LAP], lapFontType) + data.font_charPixWidth[lapFontType];
+
+		if (lapLabelWidth > totalTextWidth)
+		{
+			totalTextWidth = lapLabelWidth;
+		}
+	}
+#endif
+
 	timeBoxRect.x = (pos.x - totalTextWidth) + -6;
 	timeBoxRect.y = (pos.y - timeBoxRect.h) + 0xd;
 	timeBoxRect.w = totalTextWidth + 0x94;

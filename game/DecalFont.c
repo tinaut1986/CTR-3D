@@ -1,5 +1,32 @@
 #include <common.h>
 
+#ifdef CTR_NATIVE
+#include <platform/native_renderer.h>
+
+// One font character: DecalHUD_DrawPolyGT4, then mark the quad it wrote as a glyph
+// (NATIVE_FONTGLYPH_MARK1/2) so the 3DS renderer can draw it sharp. Nothing is marked
+// when DecalHUD_DrawPolyGT4 wrote nothing (no icon).
+static void DecalFont_NativeGlyphGT4(struct Icon *icon, s16 posX, s16 posY, struct PrimMem *primMem, uint32_t *ot, u32 color0, u32 color1, u32 color2,
+                                     u32 color3, char transparency, s16 scale)
+{
+	POLY_GT4 *p = (POLY_GT4 *)primMem->cursor;
+
+	DecalHUD_DrawPolyGT4(icon, posX, posY, primMem, ot, color0, color1, color2, color3, transparency, scale);
+	if ((void *)primMem->cursor == (void *)(p + 1))
+	{
+		p->pad2 = NATIVE_FONTGLYPH_MARK1;
+		p->pad3 = NATIVE_FONTGLYPH_MARK2;
+	}
+}
+#define DECALFONT_GLYPH_GT4 DecalFont_NativeGlyphGT4
+
+// Widest FONT_BIG line drawn as FONT_BIG (DecalFont_DrawLineStrlen): centred, 448 units
+// keep 32 units (20 px) of margin per side in 4:3 and in REAL wide after the UI ramp.
+#define DECALFONT_NATIVE_BIG_MAX_W 448
+#else
+#define DECALFONT_GLYPH_GT4 DecalHUD_DrawPolyGT4
+#endif
+
 #if defined(CTR_NATIVE) && (BUILD != EurRetail)
 
 // Set by LOAD_LangFile: non-zero while a PAL language file (index >= 2) is loaded.
@@ -124,7 +151,7 @@ static s32 DecalFont_NativePalGlyph(u8 c, s16 fontType, int posX, int posY, u32 
 		}
 
 		// centre the shrunk bar over the character that follows, and sit it above that character
-		DecalHUD_DrawPolyGT4(icon, posX + ((width * (FP(1.0) - scale)) >> 13), posY - FP_Mult(height, scale) - gap, &gGT->backBuffer->primMem, gGT->pushBuffer_UI.ptrOT,
+		DECALFONT_GLYPH_GT4(icon, posX + ((width * (FP(1.0) - scale)) >> 13), posY - FP_Mult(height, scale) - gap, &gGT->backBuffer->primMem, gGT->pushBuffer_UI.ptrOT,
 		                     ptrColor[0], ptrColor[1], ptrColor[2], ptrColor[3], 0, scale);
 	}
 	else if ((c == '#') || (c == '$'))
@@ -136,7 +163,7 @@ static s32 DecalFont_NativePalGlyph(u8 c, s16 fontType, int posX, int posY, u32 
 	}
 	else if (c == '&')
 	{
-		DecalHUD_DrawPolyGT4(icon, posX, posY - ((height * NATIVE_ORDINAL_RAISE_NUM) / NATIVE_ORDINAL_RAISE_DEN), &gGT->backBuffer->primMem, gGT->pushBuffer_UI.ptrOT,
+		DECALFONT_GLYPH_GT4(icon, posX, posY - ((height * NATIVE_ORDINAL_RAISE_NUM) / NATIVE_ORDINAL_RAISE_DEN), &gGT->backBuffer->primMem, gGT->pushBuffer_UI.ptrOT,
 		                     ptrColor[0], ptrColor[1], ptrColor[2], ptrColor[3], 0, FP(1.0));
 	}
 	else
@@ -145,7 +172,7 @@ static s32 DecalFont_NativePalGlyph(u8 c, s16 fontType, int posX, int posY, u32 
 
 		for (int mark = 0; mark < 2; mark++, quoteX += s_nativeQuoteStepX[fontType])
 		{
-			DecalHUD_DrawPolyGT4(icon, quoteX, posY, &gGT->backBuffer->primMem, gGT->pushBuffer_UI.ptrOT, ptrColor[0], ptrColor[1], ptrColor[2], ptrColor[3], 0,
+			DECALFONT_GLYPH_GT4(icon, quoteX, posY, &gGT->backBuffer->primMem, gGT->pushBuffer_UI.ptrOT, ptrColor[0], ptrColor[1], ptrColor[2], ptrColor[3], 0,
 			                     FP(1.0));
 		}
 	}
@@ -257,6 +284,18 @@ int DecalFont_GetLineWidth(char *str, s16 fontType)
 void DecalFont_DrawLineStrlen(char *str, s16 len, int posX, s16 posY, s16 fontType, int flags)
 {
 	struct GameTracker *gGT = sdata->gGT;
+
+#ifdef CTR_NATIVE
+	// A FONT_BIG line nearly as wide as the 512-unit display (PAL titles such as
+	// "SELECCIONAR CARRERA DEL TORNEO") reaches the panel edges once the widescreen UI
+	// ramp stretches it, and the 3D effect's UI pop-out then pushes its first or last
+	// letter off one eye. Such a line takes FONT_CREDITS instead: the same glyphs at a
+	// 14-unit advance instead of 17. Every line that fits draws exactly as before.
+	if ((fontType == FONT_BIG) && (DecalFont_GetLineWidthStrlen(str, len, FONT_BIG) > DECALFONT_NATIVE_BIG_MAX_W))
+	{
+		fontType = FONT_CREDITS;
+	}
+#endif
 
 	// text is justified left by default
 	if (flags & (JUSTIFY_CENTER | JUSTIFY_RIGHT))
@@ -626,7 +665,7 @@ void DecalFont_DrawLineStrlen(char *str, s16 len, int posX, s16 posY, s16 fontTy
 				{
 					struct Icon **iconPtrArray = ICONGROUP_GETICONS(gGT->iconGroup[iconGroupID]);
 
-					DecalHUD_DrawPolyGT4(iconPtrArray[iconID],
+					DECALFONT_GLYPH_GT4(iconPtrArray[iconID],
 
 					                     posX + pixWidthExtra, posY + pixHeightExtra,
 

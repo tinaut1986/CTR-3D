@@ -172,6 +172,10 @@ export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM
 ./build3ds.sh --o3ds-sim         # also ctr3d-o3dssim.cia: Old-3DS simulation (title 0x5A2C4, legacy 80MB, 268 MHz)
 ```
 
+On Windows `./build3ds.sh` runs from devkitPro's MSYS2 shell or from Git Bash (there it
+runs itself again in devkitPro's MSYS2, which sets `DEVKITPRO` itself); plain `make`/`cmake --build`
+only from devkitPro's MSYS2.
+
 Off a `release/*` branch the version reads `0.0.0-dev`, and AM refuses it over an
 installed 0.1.0 as a downgrade (`install write failed (d8e08027)`): build with
 `CTR_VERSION=0.1.0`. `SITE INSTALL` only accepts the running title's CIA (the sim
@@ -180,7 +184,9 @@ CIA over the sim title, the normal one over the normal). The consoles' IPs chang
 
 Both configs always contain the updater. `makerom` and `bannertool` are committed
 in `platform/n3ds/tools/bin/` (from `../zelda-tmc-3ds`), which is also how CI gets
-them. The updater's libcurl/mbedTLS/jansson come from the devkitPro portlibs when
+them. They are Linux binaries: on Windows `package-cia.sh` uses the fixed makerom
+from `tools/fetch-makerom.sh` (devkitPro's makerom.exe 0.19.0 drops the minor version,
+3DSGuy/Project_CTR#169) and devkitPro's bannertool.exe. The updater's libcurl/mbedTLS/jansson come from the devkitPro portlibs when
 those include jansson, else the pinned sources are built once into
 `build-update-deps/` by `platform/n3ds/tools/build_update_deps.py` (needs network).
 

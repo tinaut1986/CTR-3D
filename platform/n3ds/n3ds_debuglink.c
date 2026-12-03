@@ -190,6 +190,8 @@ static void RunOnMainThread(int op, const char *arg, char *reply, unsigned cap)
 	LightLock_Unlock(&s_lock);
 }
 
+static void ShotWrite(int right, char *reply, unsigned cap); /* SHOT/SHOTR's SD write, below */
+
 int N3DS_DebugLinkCommand(const char *verb, const char *args, char *reply, unsigned cap)
 {
 	if (args == NULL)
@@ -199,6 +201,10 @@ int N3DS_DebugLinkCommand(const char *verb, const char *args, char *reply, unsig
 	if (strcmp(verb, "SHOT") == 0)
 	{
 		RunOnMainThread(LINK_OP_SHOT, "", reply, cap);
+		if (strncmp(reply, "200 copied", 10) == 0)
+		{
+			ShotWrite(0, reply, cap);
+		}
 	}
 	else if (strcmp(verb, "STATE") == 0)
 	{
@@ -211,6 +217,10 @@ int N3DS_DebugLinkCommand(const char *verb, const char *args, char *reply, unsig
 	else if (strcmp(verb, "SHOTR") == 0)
 	{
 		RunOnMainThread(LINK_OP_SHOTR, "", reply, cap);
+		if (strncmp(reply, "200 copied", 10) == 0)
+		{
+			ShotWrite(1, reply, cap);
+		}
 	}
 	else if (strcmp(verb, "PEEK") == 0)
 	{
@@ -387,6 +397,30 @@ static int WriteBmp(const char *path, int w, int h, void (*row)(int y, unsigned 
 	hdr[23] = (unsigned char)(h >> 8);
 	hdr[26] = 1;
 	hdr[28] = 24;
+	{
+		/* The whole file in memory, then ONE write: each fwrite of a 1200-byte row was its own
+		 * SD write, and the ~480 rows of a SHOT took seconds on an Old 3DS -- past the FTP
+		 * reply's wait (the "451 did not take the request" of #5). Row by row only if the
+		 * buffer cannot be had. */
+		unsigned char *img = (unsigned char *)malloc(size);
+		int ok;
+
+		if (img != NULL)
+		{
+			unsigned char *p = img + sizeof(hdr);
+
+			memcpy(img, hdr, sizeof(hdr));
+			for (y = h - 1; y >= 0; y--)
+			{
+				row(y, p, ctx);
+				p += (size_t)w * 3u;
+			}
+			ok = (fwrite(img, 1, size, f) == size);
+			free(img);
+			free(line);
+			return (fclose(f) == 0) && ok;
+		}
+	}
 	fwrite(hdr, 1, sizeof(hdr), f);
 	for (y = h - 1; y >= 0; y--)
 	{
@@ -435,69 +469,114 @@ static void BottomFbRow(int y, unsigned char *dst, void *ctx)
 	}
 }
 
-static void DoShot(void)
+/*
+ * SHOT / SHOTR: the main thread only COPIES the framebuffers (a few hundred KB, no SD access),
+ * so the game does not stall and the FTP wait cannot run out; the FTP thread writes the files
+ * afterwards (ShotWrite, from N3DS_DebugLinkCommand). s_shot* is owned by the main thread until
+ * the request's event fires, then by the FTP thread, which frees it; one request at a time.
+ */
+static unsigned char *s_shotTop;   /* top (or top-right) framebuffer copy, BGR8 column-major */
+static unsigned char *s_shotBot;   /* bottom: framebuffer copy, or the CPU snapshot (row-major) */
+static int s_shotBotIsFb;          /* which of the two s_shotBot holds */
+static const char *s_shotTopName;  /* "top.bmp" or "top-right.bmp" */
+
+static unsigned char *ShotCopyFb(gfxScreen_t screen, gfx3dSide_t side, unsigned bytes)
 {
 	u16 fw = 0, fh = 0;
-	u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fw, &fh);
-	int topOk = 0, botOk = 0;
-	unsigned char *bottom;
+	u8 *fb = gfxGetFramebuffer(screen, side, &fw, &fh);
+	unsigned char *copy;
 
-	mkdir("sdmc:/3ds", 0777);
-	mkdir("sdmc:/3ds/ctr_native", 0777);
-	mkdir(LINK_DIR, 0777);
-	if (fb != NULL)
+	if (fb == NULL)
+	{
+		return NULL;
+	}
+	copy = (unsigned char *)malloc(bytes);
+	if (copy != NULL)
 	{
 		/* Written by the GPU's display transfer, read here by the CPU. */
-		GSPGPU_InvalidateDataCache(fb, 400u * 240u * 3u);
-		topOk = WriteBmp(LINK_DIR "/top.bmp", 400, 240, TopRow, fb);
+		GSPGPU_InvalidateDataCache(fb, bytes);
+		memcpy(copy, fb, bytes);
 	}
+	return copy;
+}
+
+/* A request whose FTP wait ran out while the main thread was copying leaves its copies behind. */
+static void ShotFreeLeftovers(void)
+{
+	free(s_shotTop);
+	free(s_shotBot);
+	s_shotTop = NULL;
+	s_shotBot = NULL;
+}
+
+static void DoShot(void)
+{
+	ShotFreeLeftovers();
+	s_shotTopName = "top.bmp";
+	s_shotTop = ShotCopyFb(GFX_TOP, GFX_LEFT, 400u * 240u * 3u);
+	s_shotBot = NULL;
+	s_shotBotIsFb = 0;
 	if (N3DS_BottomUi_GpuOwned())
 	{
 		/* The GPU draws this screen (tabs, map and HUD included): the CPU snapshot below only
 		 * knows the CPU-drawn layer, so read the real framebuffer instead. */
-		u16 bw = 0, bh = 0;
-		u8 *bfb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &bw, &bh);
-
-		if (bfb != NULL)
-		{
-			GSPGPU_InvalidateDataCache(bfb, 320u * 240u * 3u);
-			botOk = WriteBmp(LINK_DIR "/bottom.bmp", 320, 240, BottomFbRow, bfb);
-		}
+		s_shotBot = ShotCopyFb(GFX_BOTTOM, GFX_LEFT, 320u * 240u * 3u);
+		s_shotBotIsFb = (s_shotBot != NULL);
 	}
-	bottom = botOk ? NULL : (unsigned char *)malloc(320u * 240u * 3u);
-	if (bottom != NULL)
+	if (s_shotBot == NULL)
 	{
-		if (N3DS_BottomUi_Snapshot(bottom))
+		s_shotBot = (unsigned char *)malloc(320u * 240u * 3u);
+		if ((s_shotBot != NULL) && !N3DS_BottomUi_Snapshot(s_shotBot))
 		{
-			botOk = WriteBmp(LINK_DIR "/bottom.bmp", 320, 240, BottomRow, bottom);
+			free(s_shotBot);
+			s_shotBot = NULL;
 		}
-		free(bottom);
 	}
-	snprintf(s_result, sizeof(s_result), "200 top=%s bottom=%s dir=%s", topOk ? "ok" : "fail", botOk ? "ok" : "fail", "3ds/ctr_native/debug");
+	snprintf(s_result, sizeof(s_result), "200 copied");
+}
+
+/* FTP thread, after the main thread copied: write the files, free the copies, set the reply. */
+static void ShotWrite(int right, char *reply, unsigned cap)
+{
+	char path[64];
+	int topOk = 0, botOk = 0;
+
+	mkdir("sdmc:/3ds", 0777);
+	mkdir("sdmc:/3ds/ctr_native", 0777);
+	mkdir(LINK_DIR, 0777);
+	if (s_shotTop != NULL)
+	{
+		snprintf(path, sizeof(path), LINK_DIR "/%s", s_shotTopName);
+		topOk = WriteBmp(path, 400, 240, TopRow, s_shotTop);
+		free(s_shotTop);
+		s_shotTop = NULL;
+	}
+	if (right)
+	{
+		snprintf(reply, cap, "200 top-right=%s", topOk ? "ok" : "fail");
+		return;
+	}
+	if (s_shotBot != NULL)
+	{
+		botOk = WriteBmp(LINK_DIR "/bottom.bmp", 320, 240, s_shotBotIsFb ? BottomFbRow : BottomRow, s_shotBot);
+		free(s_shotBot);
+		s_shotBot = NULL;
+	}
+	snprintf(reply, cap, "200 top=%s bottom=%s dir=%s", topOk ? "ok" : "fail", botOk ? "ok" : "fail", "3ds/ctr_native/debug");
 }
 
 /* The right eye of the top screen; only meaningful with the 3D slider up. */
 static void DoShotRight(void)
 {
-	u16 fw = 0, fh = 0;
-	u8 *fb;
-	int ok = 0;
-
+	ShotFreeLeftovers();
 	if (!gfxIs3D())
 	{
 		snprintf(s_result, sizeof(s_result), "200 3D is off (slider down): no right eye");
 		return;
 	}
-	fb = gfxGetFramebuffer(GFX_TOP, GFX_RIGHT, &fw, &fh);
-	mkdir("sdmc:/3ds", 0777);
-	mkdir("sdmc:/3ds/ctr_native", 0777);
-	mkdir(LINK_DIR, 0777);
-	if (fb != NULL)
-	{
-		GSPGPU_InvalidateDataCache(fb, 400u * 240u * 3u);
-		ok = WriteBmp(LINK_DIR "/top-right.bmp", 400, 240, TopRow, fb);
-	}
-	snprintf(s_result, sizeof(s_result), "200 top-right=%s", ok ? "ok" : "fail");
+	s_shotTopName = "top-right.bmp";
+	s_shotTop = ShotCopyFb(GFX_TOP, GFX_RIGHT, 400u * 240u * 3u);
+	snprintf(s_result, sizeof(s_result), "200 copied");
 }
 
 static void DoState(void)

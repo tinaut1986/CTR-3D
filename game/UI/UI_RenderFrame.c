@@ -41,6 +41,11 @@ extern void NativeGpu_MarkUiHudRange(uintptr_t start, uintptr_t end, int group);
 // bottom panel keeps its map. Returns 0 on PC. (The FPS overlay's hook is
 // used from MainFrame_RenderFrame.c now, where it draws every frame.)
 extern int NativeUiMap_RouteActive(void);
+// Nonzero while the bottom screen shows its MAP tab with the map routed there (#22):
+// the big map is already below, so Triangle's map/speedometer toggle has nothing to
+// do. The HUD then runs in speedometer mode whatever the player's choice is (that
+// choice is kept for the other tabs): speedometer drawn, map only on the bottom.
+extern int NativeUiMap_TabShown(void);
 #endif
 
 // To do: add a header
@@ -118,13 +123,19 @@ void UI_RenderFrame_Racing()
 		}
 	}
 
+	int mapTabShown = 0;
+
+#ifdef CTR_NATIVE
+	mapTabShown = NativeUiMap_TabShown();
+#endif
+
 	// If not drawing intro-race cutscene
 	if ((gameMode1 & START_OF_RACE) == 0)
 	{
 		if ((gGT->hudFlags & HUD_FLAG_RENDER_LESS) == 0)
 		{
-			// If you press Triangle
-			if ((sdata->gGamepads->gamepad[0].buttonsTapped & 0x40000) != 0)
+			// If you press Triangle (ignored while the MAP tab shows the map below)
+			if (((sdata->gGamepads->gamepad[0].buttonsTapped & 0x40000) != 0) && !mapTabShown)
 			{
 				// if & 8, remove bit 8,
 				// if !& 8, add bit 8,
@@ -146,6 +157,9 @@ void UI_RenderFrame_Racing()
 		// force draw speedometer, and not map, why?
 		sdata->HudAndDebugFlags = 8;
 	}
+
+	// speedometer mode: the player's Triangle choice, or forced by the MAP tab
+	const int speedoMode = ((sdata->HudAndDebugFlags & 8) != 0) || mapTabShown;
 
 #ifdef CTR_NATIVE
 	// NOTE(aalhendi): Native can load levels before ST1 map metadata is present.
@@ -225,7 +239,7 @@ void UI_RenderFrame_Racing()
 			    // numPlyrCurrGame is less than 2 (1P mode)
 			    (numPlyr < 2) &&
 			    // if want to draw speedometer
-			    ((sdata->HudAndDebugFlags & 8) != 0))
+			    speedoMode)
 			{
 				HUD_GROUP(HUD_GROUP_SPEED, UI_DrawSpeedNeedle(hudStructPtr[UI_HUD_SLOT_SPEEDOMETER].x + offset, hudStructPtr[UI_HUD_SLOT_SPEEDOMETER].y, playerStruct));
 				HUD_GROUP(HUD_GROUP_SPEED, UI_JumpMeter_Draw(hudStructPtr[UI_HUD_SLOT_JUMP_METER].x, hudStructPtr[UI_HUD_SLOT_JUMP_METER].y, playerStruct));
@@ -842,7 +856,7 @@ void UI_RenderFrame_Racing()
 		if (((numPlyr == 1)
 
 		     // if want to draw map, not speedometer (or the map is routed away)
-		     && (((sdata->HudAndDebugFlags & 8) == 0) || uiMapRouted)) ||
+		     && (!speedoMode || uiMapRouted)) ||
 
 		    (numPlyr == 3))
 		{
@@ -892,7 +906,7 @@ void UI_RenderFrame_Racing()
 	// the map on the top screen. In speedo mode the block ran only because
 	// routing asked for it, and must stay off the top screen.
 	NativeGpu_MarkUiMapRange(uiMapPrimStart, (uintptr_t)gGT->backBuffer->primMem.cursor,
-	                         ((sdata->HudAndDebugFlags & 8) == 0) || (numPlyr == 3));
+	                         !speedoMode || (numPlyr == 3));
 #endif
 
 	bVar3 = false;

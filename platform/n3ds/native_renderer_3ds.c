@@ -520,6 +520,7 @@ global_variable short s_btmfWinDbg[4];
  * (N3DS_BtmHudSlot) through its own window, exactly like the FPS overlay does for itself.
  */
 #define N3DS_BTMH_RUN_CAP 384
+#define N3DS_BTMH_NOBOX 0x100 /* N3DS_BtmHudAppend group flag: drawn with the group, left out of its box */
 #define N3DS_BTMH_MAX_SEGS 96
 global_variable N3DS_Vertex s_btmhRunVerts[N3DS_BTMH_RUN_CAP];
 global_variable int s_btmhRunUsed = 0;
@@ -942,6 +943,8 @@ internal int N3DS_VRAMCellIndex(int x, int y)
  * so they cannot dirty anything yet; wire this in alongside them when they
  * become real (design doc section 5).
  */
+internal void N3DS_GlyphOnVramDirty(int x, int y, int w, int h); /* sharp text, below */
+
 internal void N3DS_DirtyVRAMRect(int x, int y, int w, int h)
 {
 	int x1, y1, cx, cy;
@@ -950,6 +953,7 @@ internal void N3DS_DirtyVRAMRect(int x, int y, int w, int h)
 	{
 		return;
 	}
+	N3DS_GlyphOnVramDirty(x, y, w, h);
 
 	if (!(s_vidHintValid && (x == s_vidX) && (y == s_vidY) && (w == s_vidW) && (h == s_vidH)))
 	{
@@ -2823,7 +2827,7 @@ internal void N3DS_MergeEmit(int blendMode, int doubling, int atlas, int baseVer
 	 * g_dbg_noFx drops blended packets entirely -- a judging aid, so effects
 	 * cannot obscure what is being looked at while something else is tuned.
 	 */
-	if ((blendMode != 0) && g_dbg_noFx)
+	if ((blendMode != 0) && (blendMode != N3DS_BLEND_GLYPH_ALPHA) && g_dbg_noFx)
 	{
 		return;
 	}
@@ -3166,6 +3170,559 @@ internal void N3DS_UiOrderCloseRun(void)
 }
 
 /*
+ * ---------------------------------------------------------------- sharp text ---
+ * OPTIONS > CRISP TEXT (saved as "crisptext", default on).
+ *
+ * The top screen gives the game's 512-wide display 0.625 panel px per unit across
+ * and 240/216 = 1.11 down. The font was drawn for that 512-wide mode, so every
+ * glyph is minified horizontally, and point sampling it drops three texel columns
+ * in eight and doubles one row in nine -- and WHICH ones depends on where the
+ * glyph lands, so the same letter comes out differently all over a line. That,
+ * more than the size, is what made text hard to read.
+ *
+ * Here each glyph quad that game/DecalFont.c marked (NATIVE_FONTGLYPH_MARK1, carried
+ * to the vertices as NATIVE_GLYPH_VERTEX_TAG0/1 by native_gpu.c) is drawn from a copy
+ * of its texels resampled ONCE, with an area (box) filter, to the exact size it
+ * covers on the panel. That copy is then sampled 1:1: UVs advance one texel per
+ * panel pixel, so nothing is skipped or doubled, every instance of a letter is
+ * the same pixels, and the shape is the area average of the original art (4-bit
+ * coverage alpha, drawn with straight alpha blending). Layout does not move: the
+ * quad keeps the game's position and size.
+ *
+ * The UV numerators the shader receives are /2048 of the texture: on this 256x256
+ * texture one unit is 1/8 texel, which is what lets the UV span match the quad's
+ * real (fractional) pixel width exactly.
+ *
+ * Only opaque glyphs in the ordered-UI list take this path; anything else (a
+ * semi-transparent or rotated glyph, the bottom-screen copies, a full cache)
+ * stays on the PSX path, which is what OPTIONS OFF shows.
+ */
+int g_cfg_crispText = 1;
+
+#define N3DS_GLYPH_MAX  256
+#define N3DS_GLYPH_HASH 512 /* power of two, > 2x N3DS_GLYPH_MAX */
+
+typedef struct
+{
+	u16 page, clut;
+	u8 u0, v0, sw, sh; /* source rect in page texels */
+	u16 wq, hq;        /* on-screen size, 1/8 px */
+	u8 x, y;           /* slot origin in the glyph texture (texels, memory rows from the top) */
+	u8 tw, th;         /* slot size: the content starts at (1, 1); one column/row of pad before it, two after */
+	u8 stale;          /* VRAM under the source or CLUT changed: re-resample on next use */
+	s16 vx0, vy0, vx1, vy1; /* VRAM footprint (words), texels and CLUT together, for invalidation */
+} N3DS_GlyphEntry;
+
+global_variable N3DS_GlyphEntry s_glyphs[N3DS_GLYPH_MAX];
+global_variable s16 s_glyphHash[N3DS_GLYPH_HASH];
+global_variable int s_glyphCount = 0;
+global_variable int s_glyphShelfX = 0, s_glyphShelfY = 0, s_glyphShelfH = 0;
+global_variable int s_glyphResetWanted = 0; /* the texture filled up: start over at the next frame */
+global_variable int s_glyphTexDirty = 0;    /* CPU wrote texels this frame: flush before drawing */
+global_variable int s_glyphHashInit = 0;
+global_variable s16 s_glyphBox[4] = {0, 0, -1, -1}; /* union of every entry's footprint */
+global_variable u32 s_glyphStats[4];                 /* drawn, built, rebuilt, fallbacks: [GLYPH] log */
+
+internal void N3DS_GlyphReset(void)
+{
+	int i;
+
+	for (i = 0; i < N3DS_GLYPH_HASH; i++)
+	{
+		s_glyphHash[i] = -1;
+	}
+	s_glyphHashInit = 1;
+	s_glyphCount = 0;
+	s_glyphShelfX = 0;
+	s_glyphShelfY = 0;
+	s_glyphShelfH = 0;
+	s_glyphBox[0] = 0;
+	s_glyphBox[1] = 0;
+	s_glyphBox[2] = -1;
+	s_glyphBox[3] = -1;
+}
+
+/* Called from N3DS_DirtyVRAMRect for every CPU write into the VRAM mirror. */
+internal void N3DS_GlyphOnVramDirty(int x, int y, int w, int h)
+{
+	int i;
+
+	if ((s_glyphCount == 0) || (x > s_glyphBox[2]) || (y > s_glyphBox[3]) || ((x + w) <= s_glyphBox[0]) || ((y + h) <= s_glyphBox[1]))
+	{
+		return;
+	}
+	for (i = 0; i < s_glyphCount; i++)
+	{
+		const N3DS_GlyphEntry *e = &s_glyphs[i];
+
+		if ((x <= e->vx1) && (y <= e->vy1) && ((x + w) > e->vx0) && ((y + h) > e->vy0))
+		{
+			s_glyphs[i].stale = 1;
+		}
+	}
+}
+
+/* PSX texel (BGR555 + STP) at page-relative (u, v); 0 = transparent. */
+internal u16 N3DS_GlyphFetch(int page, int clut, int u, int v)
+{
+	const int px = (page & 0xF) * 64;
+	const int py = (page & 0x10) ? 256 : 0;
+	const int mode = (page >> 7) & 3;
+	const u16 *row = &vram[((py + v) & (VRAM_HEIGHT - 1)) * VRAM_WIDTH];
+
+	if (mode == 0)
+	{
+		const u16 word = row[(px + (u >> 2)) & (VRAM_WIDTH - 1)];
+		const int idx = (word >> ((u & 3) * 4)) & 0xF;
+
+		return vram[(clut >> 6) * VRAM_WIDTH + (((clut & 0x3F) * 16 + idx) & (VRAM_WIDTH - 1))];
+	}
+	if (mode == 1)
+	{
+		const u16 word = row[(px + (u >> 1)) & (VRAM_WIDTH - 1)];
+		const int idx = (word >> ((u & 1) * 8)) & 0xFF;
+
+		return vram[(clut >> 6) * VRAM_WIDTH + (((clut & 0x3F) * 16 + idx) & (VRAM_WIDTH - 1))];
+	}
+	return row[(px + u) & (VRAM_WIDTH - 1)];
+}
+
+/* Index of texel (x, y) in a Morton-tiled texture 256 texels wide (8x8 tiles, x on the even bits). */
+internal int N3DS_GlyphTexIndex(int x, int y)
+{
+	const int m = (x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3);
+
+	return ((((y >> 3) * (N3DS_GLYPH_TEX_DIM / 8)) + (x >> 3)) * 64) + m;
+}
+
+/*
+ * Resample the entry's source texels into its slot with a box filter: destination
+ * pixel (j, i) averages the source area [j*sx, (j+1)*sx) x [i*sy, (i+1)*sy), with
+ * sx = sw / W and sy = sh / H. Alpha is the opaque fraction of a FULL pixel's area
+ * (so the partial last column/row and the pad come out lighter or empty); colour is
+ * the average of the opaque texels alone (straight alpha).
+ */
+internal void N3DS_GlyphRaster(const N3DS_GlyphEntry *e, u16 *tex)
+{
+	const float W = (float)e->wq * 0.125f;
+	const float H = (float)e->hq * 0.125f;
+	const float sx = (float)e->sw / W;
+	const float sy = (float)e->sh / H;
+	const float invArea = 1.0f / (sx * sy);
+	static u16 src[64 * 64]; /* 8 KiB: off the stack */
+	int i, j, a, b;
+
+	for (b = 0; b < e->sh; b++)
+	{
+		for (a = 0; a < e->sw; a++)
+		{
+			src[(b * 64) + a] = N3DS_GlyphFetch(e->page, e->clut, e->u0 + a, e->v0 + b);
+		}
+	}
+
+	for (i = 0; i < e->th; i++)
+	{
+		const float y0 = (float)(i - 1) * sy;
+		const float y1 = ((float)i * sy < (float)e->sh) ? (float)i * sy : (float)e->sh;
+
+		for (j = 0; j < e->tw; j++)
+		{
+			const float x0 = (float)(j - 1) * sx;
+			const float x1 = ((float)j * sx < (float)e->sw) ? (float)j * sx : (float)e->sw;
+			float sumA = 0.0f, sumR = 0.0f, sumG = 0.0f, sumB = 0.0f;
+			u16 out = 0;
+
+			if ((i >= 1) && (j >= 1) && (y0 < y1) && (x0 < x1))
+			{
+				for (b = (int)y0; ((float)b < y1) && (b < e->sh); b++)
+				{
+					const float wy = (((float)(b + 1) < y1) ? (float)(b + 1) : y1) - (((float)b > y0) ? (float)b : y0);
+
+					for (a = (int)x0; ((float)a < x1) && (a < e->sw); a++)
+					{
+						const u16 c = src[(b * 64) + a];
+
+						if (c != 0)
+						{
+							const float wx = (((float)(a + 1) < x1) ? (float)(a + 1) : x1) - (((float)a > x0) ? (float)a : x0);
+							const float wgt = wx * wy;
+
+							sumA += wgt;
+							sumR += wgt * (float)(c & 0x1F);
+							sumG += wgt * (float)((c >> 5) & 0x1F);
+							sumB += wgt * (float)((c >> 10) & 0x1F);
+						}
+					}
+				}
+			}
+			if (sumA > 0.0f)
+			{
+				const float k = 15.0f / (31.0f * sumA);
+				int al = (int)((sumA * invArea * 15.0f) + 0.5f);
+				const int r = (int)((sumR * k) + 0.5f);
+				const int g = (int)((sumG * k) + 0.5f);
+				const int bl = (int)((sumB * k) + 0.5f);
+
+				if (al > 15)
+				{
+					al = 15;
+				}
+				out = (al > 0) ? (u16)((r << 12) | (g << 8) | (bl << 4) | al) : 0;
+			}
+			tex[N3DS_GlyphTexIndex(e->x + j, e->y + i)] = out;
+		}
+	}
+}
+
+/* What N3DS_GlyphPrepare hands to the conversion. */
+typedef struct
+{
+	int entry;
+	int xMin, xMax, yMin, yMax; /* the quad, game units, before the wide ramp */
+	int wideW;                  /* quad width after the ramp, game units, rounded up */
+	float pxPerUnit;            /* panel px per game unit across */
+	float pyPerUnit;            /* panel px per game unit down */
+} N3DS_GlyphQuad;
+
+/*
+ * Is this UI triangle a marked, axis-aligned, unflipped glyph quad? If so, find
+ * or build its resampled copy and fill *q. Returns 0 to keep the PSX path.
+ */
+internal int N3DS_GlyphPrepare(const GrVertex *tri, N3DS_GlyphQuad *q)
+{
+	extern int NativeWide_CullMarginX(int rectW);
+	int xMin = 0x7FFF, xMax = -0x8000, yMin = 0x7FFF, yMax = -0x8000;
+	int uMin = 0xFF, uMax = 0, vMin = 0xFF, vMax = 0;
+	int k, w, h, sw, sh, wq, hq, slot, m;
+	unsigned hash;
+	float slope, psxPerPx, Wn, Hn;
+	u16 *tex;
+	N3DS_GlyphEntry *e;
+
+	if (!g_cfg_crispText)
+	{
+		return 0;
+	}
+	for (k = 0; k < 3; k++)
+	{
+		if ((tri[k]._p0 != NATIVE_GLYPH_VERTEX_TAG0) || (tri[k]._p1 != NATIVE_GLYPH_VERTEX_TAG1))
+		{
+			return 0;
+		}
+		if (tri[k].x < xMin) { xMin = tri[k].x; }
+		if (tri[k].x > xMax) { xMax = tri[k].x; }
+		if (tri[k].y < yMin) { yMin = tri[k].y; }
+		if (tri[k].y > yMax) { yMax = tri[k].y; }
+		if (tri[k].u < uMin) { uMin = tri[k].u; }
+		if (tri[k].u > uMax) { uMax = tri[k].u; }
+		if (tri[k].v < vMin) { vMin = tri[k].v; }
+		if (tri[k].v > vMax) { vMax = tri[k].v; }
+	}
+	/* Axis-aligned and not mirrored: every corner sits on the box, u follows x and v follows y. */
+	for (k = 0; k < 3; k++)
+	{
+		if (((tri[k].x != xMin) && (tri[k].x != xMax)) || ((tri[k].y != yMin) && (tri[k].y != yMax)) ||
+		    ((tri[k].x == xMin) != (tri[k].u == uMin)) || ((tri[k].y == yMin) != (tri[k].v == vMin)))
+		{
+			s_glyphStats[3]++;
+			return 0;
+		}
+	}
+	w = xMax - xMin;
+	h = yMax - yMin;
+	sw = uMax - uMin;
+	sh = vMax - vMin;
+	if ((w <= 0) || (h <= 0) || (sw <= 0) || (sh <= 0) || (sw > 64) || (sh > 64))
+	{
+		s_glyphStats[3]++;
+		return 0;
+	}
+
+	/* REAL wide moves UI X by (x - 256) / 3, clamped to the margin (NativeWide_UiShiftX):
+	 * 4/3 as wide inside that ramp, unchanged outside it. The width is taken through the
+	 * exact (unrounded) ramp, so every letter inside the ramp has one size, every letter
+	 * outside it another, and a letter straddling the ramp's end gets its true width
+	 * instead of leaving a gap after it (owner-caught: the S of a full-width title). */
+	m = NativeWide_CullMarginX(512);
+	slope = 1.0f;
+	if (m != 0)
+	{
+		const float sL = (float)(xMin - 256) / 3.0f;
+		const float sR = (float)(xMax - 256) / 3.0f;
+		const float rampL = (float)xMin + ((sL < (float)-m) ? (float)-m : (sL > (float)m) ? (float)m : sL);
+		const float rampR = (float)xMax + ((sR < (float)-m) ? (float)-m : (sR > (float)m) ? (float)m : sR);
+
+		slope = (rampR - rampL) / (float)w;
+	}
+	psxPerPx = N3DS_UiPsxPerPx();
+	if (psxPerPx <= 0.0f)
+	{
+		return 0;
+	}
+	Wn = ((float)w * slope) / psxPerPx;
+	Hn = ((float)h * 240.0f) / (float)((s_projectionDispH > 0) ? s_projectionDispH : 216);
+	wq = (int)((Wn * 8.0f) + 0.5f);
+	hq = (int)((Hn * 8.0f) + 0.5f);
+	if ((wq < 8) || (hq < 8) || (wq > (8 * 62)) || (hq > (8 * 62)))
+	{
+		s_glyphStats[3]++;
+		return 0;
+	}
+
+	if (!s_glyphHashInit)
+	{
+		N3DS_GlyphReset();
+	}
+	hash = ((unsigned)tri[0].page * 2654435761u) ^ ((unsigned)(u16)tri[0].clut * 40503u) ^ ((unsigned)uMin << 3) ^ ((unsigned)vMin << 11) ^
+	       ((unsigned)sw << 19) ^ ((unsigned)sh << 24) ^ ((unsigned)wq * 97u) ^ ((unsigned)hq * 7919u);
+	slot = (int)(hash & (N3DS_GLYPH_HASH - 1));
+	e = NULL;
+	for (k = 0; k < N3DS_GLYPH_HASH; k++)
+	{
+		const int idx = s_glyphHash[slot];
+
+		if (idx < 0)
+		{
+			break;
+		}
+		{
+			N3DS_GlyphEntry *c = &s_glyphs[idx];
+
+			if ((c->page == (u16)tri[0].page) && (c->clut == (u16)tri[0].clut) && (c->u0 == uMin) && (c->v0 == vMin) && (c->sw == sw) &&
+			    (c->sh == sh) && (c->wq == wq) && (c->hq == hq))
+			{
+				e = c;
+				break;
+			}
+		}
+		slot = (slot + 1) & (N3DS_GLYPH_HASH - 1);
+	}
+
+	tex = N3DS_GlyphTex_Storage();
+	if (tex == NULL)
+	{
+		g_cfg_crispText = 0; /* no texture: this session keeps the PSX path */
+		return 0;
+	}
+
+	if (e == NULL)
+	{
+		const int tw = ((wq + 7) / 8) + 3;
+		const int th = ((hq + 7) / 8) + 3;
+		const int px = (tri[0].page & 0xF) * 64;
+		const int py = (tri[0].page & 0x10) ? 256 : 0;
+		const int mode = (tri[0].page >> 7) & 3;
+		const int cx = (tri[0].clut & 0x3F) * 16;
+		const int cy = tri[0].clut >> 6;
+		int vx0, vx1;
+
+		if ((s_glyphCount >= N3DS_GLYPH_MAX) || (k >= N3DS_GLYPH_HASH))
+		{
+			s_glyphResetWanted = 1;
+			s_glyphStats[3]++;
+			return 0;
+		}
+		if ((s_glyphShelfX + tw) > N3DS_GLYPH_TEX_DIM)
+		{
+			s_glyphShelfY += s_glyphShelfH;
+			s_glyphShelfX = 0;
+			s_glyphShelfH = 0;
+		}
+		if ((s_glyphShelfY + th) > N3DS_GLYPH_TEX_DIM)
+		{
+			s_glyphResetWanted = 1;
+			s_glyphStats[3]++;
+			return 0;
+		}
+
+		e = &s_glyphs[s_glyphCount];
+		e->page = (u16)tri[0].page;
+		e->clut = (u16)tri[0].clut;
+		e->u0 = (u8)uMin;
+		e->v0 = (u8)vMin;
+		e->sw = (u8)sw;
+		e->sh = (u8)sh;
+		e->wq = (u16)wq;
+		e->hq = (u16)hq;
+		e->x = (u8)s_glyphShelfX;
+		e->y = (u8)s_glyphShelfY;
+		e->tw = (u8)tw;
+		e->th = (u8)th;
+		e->stale = 0;
+		/* Footprint: the texel rows/words plus the CLUT, as one box. */
+		vx0 = px + ((mode == 0) ? (uMin >> 2) : (mode == 1) ? (uMin >> 1) : uMin);
+		vx1 = px + ((mode == 0) ? ((uMax - 1) >> 2) : (mode == 1) ? ((uMax - 1) >> 1) : (uMax - 1));
+		e->vx0 = (s16)vx0;
+		e->vx1 = (s16)vx1;
+		e->vy0 = (s16)(py + vMin);
+		e->vy1 = (s16)(py + vMax - 1);
+		if (mode != 2)
+		{
+			const int cx1 = cx + ((mode == 0) ? 15 : 255);
+
+			if (cx < e->vx0) { e->vx0 = (s16)cx; }
+			if (cx1 > e->vx1) { e->vx1 = (s16)cx1; }
+			if (cy < e->vy0) { e->vy0 = (s16)cy; }
+			if (cy > e->vy1) { e->vy1 = (s16)cy; }
+		}
+		if (s_glyphCount == 0)
+		{
+			s_glyphBox[0] = e->vx0;
+			s_glyphBox[1] = e->vy0;
+			s_glyphBox[2] = e->vx1;
+			s_glyphBox[3] = e->vy1;
+		}
+		else
+		{
+			if (e->vx0 < s_glyphBox[0]) { s_glyphBox[0] = e->vx0; }
+			if (e->vy0 < s_glyphBox[1]) { s_glyphBox[1] = e->vy0; }
+			if (e->vx1 > s_glyphBox[2]) { s_glyphBox[2] = e->vx1; }
+			if (e->vy1 > s_glyphBox[3]) { s_glyphBox[3] = e->vy1; }
+		}
+		s_glyphHash[slot] = (s16)s_glyphCount;
+		s_glyphCount++;
+		s_glyphShelfX += tw;
+		if (th > s_glyphShelfH)
+		{
+			s_glyphShelfH = th;
+		}
+		N3DS_GlyphRaster(e, tex);
+		s_glyphTexDirty = 1;
+		s_glyphStats[1]++;
+	}
+	else if (e->stale)
+	{
+		e->stale = 0;
+		N3DS_GlyphRaster(e, tex);
+		s_glyphTexDirty = 1;
+		s_glyphStats[2]++;
+	}
+
+	q->entry = (int)(e - s_glyphs);
+	q->xMin = xMin;
+	q->xMax = xMax;
+	q->yMin = yMin;
+	q->yMax = yMax;
+	q->wideW = (int)ceilf((float)w * slope);
+	q->pxPerUnit = 1.0f / psxPerPx;
+	q->pyPerUnit = 240.0f / (float)((s_projectionDispH > 0) ? s_projectionDispH : 216);
+	s_glyphStats[0]++;
+	return 1;
+}
+
+/*
+ * After N3DS_ConvertTriangleVerts has placed the triangle (wide ramp, stereo edge
+ * push, depth, colour): give the glyph its own ramped width (so a letter is as wide
+ * everywhere in its region) and point the UVs at the slot, one texel per panel pixel.
+ *
+ * Texel-centre alignment. The quad's edge lands on a fraction of a pixel, and with a
+ * 1:1 mapping that fraction decides where the pixel centres fall in the texels. For
+ * some fractions they fall exactly ON texel boundaries, and then rounding inside the
+ * GPU picks either neighbour -- differently in each eye, which put single letters at
+ * a different 3D depth (owner-caught). So the UVs are offset by the edge's own
+ * fraction: every pixel centre samples a texel centre, and the glyph's pixels start
+ * at the whole pixel the edge falls in. Positions are exact multiples of 1/8 px here
+ * (5/8 px per game unit across, the stereo pop-out a whole number of pixels), so the
+ * 1/8-texel UV units represent that offset exactly across; down (10/9 px per unit)
+ * it is within 1/16 texel of the centre, far from any boundary.
+ *
+ * When the fraction is past one half, the pixel holding the edge has its centre
+ * outside the quad and would never be drawn; the quad then grows by one game unit on
+ * that side (the slot's leading pad row/column covers it, transparent).
+ */
+internal float N3DS_GlyphFrac8(float p, int *e8)
+{
+	const float f = p - floorf(p);
+	int k = (int)floorf((f * 8.0f) + 0.5f);
+
+	*e8 = k;
+	return f;
+}
+
+internal void N3DS_GlyphFixVerts(N3DS_Vertex *dst, const GrVertex *tri, const N3DS_GlyphQuad *q)
+{
+	const N3DS_GlyphEntry *e = &s_glyphs[q->entry];
+	const int unitX8 = (int)((8.0f * q->pxPerUnit) + 0.5f);
+	const int unitY8 = (int)((8.0f * q->pyPerUnit) + 0.5f);
+	int left = 0, top = 0;
+	int fx8, fy8, growL, growT, uL, vT, spanU, spanV;
+	float fx, fy;
+	int k;
+
+	for (k = 0; k < 3; k++)
+	{
+		if (tri[k].x == q->xMin)
+		{
+			left = dst[k].x;
+		}
+		if (tri[k].y == q->yMin)
+		{
+			top = dst[k].y;
+		}
+	}
+	fx = N3DS_GlyphFrac8(((float)left - N3DS_UiWinLeft()) * q->pxPerUnit, &fx8);
+	fy = N3DS_GlyphFrac8((float)top * q->pyPerUnit, &fy8);
+	growL = (fx > 0.5f) ? 1 : 0;
+	growT = (fy > 0.5f) ? 1 : 0;
+	/* Slot-relative, 1/8 texel: content texel 0 sits at 1; the sample at the first
+	 * pixel's centre must be 1.5, i.e. u(edge) = 1 + frac - (one unit if grown). */
+	uL = 8 + fx8 - (growL ? unitX8 : 0);
+	vT = 8 + fy8 - (growT ? unitY8 : 0);
+	spanU = (int)(((float)(q->wideW + growL) * q->pxPerUnit * 8.0f) + 0.5f);
+	spanV = (int)(((float)((q->yMax - q->yMin) + growT) * q->pyPerUnit * 8.0f) + 0.5f);
+
+	for (k = 0; k < 3; k++)
+	{
+		const int atRight = (tri[k].x == q->xMax);
+		const int atBottom = (tri[k].y == q->yMax);
+
+		if (atRight)
+		{
+			dst[k].x = (s16)(left + q->wideW);
+		}
+		else if (growL)
+		{
+			dst[k].x = (s16)(left - 1);
+		}
+		if (!atBottom && growT)
+		{
+			dst[k].y = (s16)(top - 1);
+		}
+		dst[k].u = (s16)((8 * (int)e->x) + uL + (atRight ? spanU : 0));
+		dst[k].v = (s16)(2048 - (8 * (int)e->y) - vT - (atBottom ? spanV : 0));
+	}
+}
+
+/* BeginScene, once the previous frame's GPU work is done (C3D_FrameBegin): a full
+ * texture starts over (the screen's text rebuilds in one frame). Also the log line. */
+internal void N3DS_GlyphBeginFrame(void)
+{
+	static u32 s_frames = 0;
+
+	if (s_glyphResetWanted)
+	{
+		char line[96];
+
+		snprintf(line, sizeof(line), "[GLYPH] texture full (%d glyphs, shelf y %d): starting over", s_glyphCount, s_glyphShelfY);
+		N3DS_DebugLog(line);
+		N3DS_GlyphReset();
+		s_glyphResetWanted = 0;
+	}
+	if ((++s_frames % 600u) == 0u)
+	{
+		if (s_glyphStats[0] | s_glyphStats[3])
+		{
+			char line[128];
+
+			snprintf(line, sizeof(line), "[GLYPH] drawn=%lu built=%lu rebuilt=%lu fallback=%lu cached=%d on=%d", (unsigned long)s_glyphStats[0],
+			         (unsigned long)s_glyphStats[1], (unsigned long)s_glyphStats[2], (unsigned long)s_glyphStats[3], s_glyphCount, g_cfg_crispText);
+			N3DS_DebugLog(line);
+		}
+		s_glyphStats[0] = s_glyphStats[1] = s_glyphStats[2] = s_glyphStats[3] = 0;
+	}
+}
+
+/*
  * Reserve room for one UI triangle and return where to write its 3 vertices,
  * or NULL if it could not be recorded. Coalesces into the open run while
  * (blend, doubling, atlas) holds; any change closes the run first, which is what
@@ -3399,7 +3956,8 @@ internal void N3DS_BtmHudCloseRun(void)
 	else
 	{
 		N3DS_MergeSegment *seg = &s_btmhSegs[s_btmhSegCount];
-		const int g = s_btmhRunGroup;
+		const int g = s_btmhRunGroup & 0xFF;
+		const int noBox = (s_btmhRunGroup & N3DS_BTMH_NOBOX) != 0;
 		int k;
 
 		seg->blendMode = (u8)s_btmhRunBlend;
@@ -3410,7 +3968,7 @@ internal void N3DS_BtmHudCloseRun(void)
 		s_btmhSegGroup[s_btmhSegCount] = (u8)g;
 		s_btmhSegCount++;
 
-		for (k = 0; k < s_btmhRunUsed; k++)
+		for (k = 0; noBox ? 0 : (k < s_btmhRunUsed); k++)
 		{
 			const short vx = (short)s_btmhRunVerts[k].x;
 			const short vy = (short)s_btmhRunVerts[k].y;
@@ -3436,6 +3994,9 @@ internal void N3DS_BtmHudCloseRun(void)
 	s_btmhRunAtlas = -1;
 }
 
+/* group | N3DS_BTMH_NOBOX: drawn with the group, through its window, but left out of the group's
+ * source box -- for the juiced-wumpa shine, which comes and goes and is wider than the piece it sits
+ * behind, so counting it would rescale the whole bottom HUD each time it appears. */
 internal N3DS_Vertex *N3DS_BtmHudAppend(int group, int blendMode, int doubling, int atlas)
 {
 	N3DS_Vertex *dst;
@@ -3457,6 +4018,44 @@ internal N3DS_Vertex *N3DS_BtmHudAppend(int group, int blendMode, int doubling, 
 	dst = &s_btmhRunVerts[s_btmhRunUsed];
 	s_btmhRunUsed += 3;
 	return dst;
+}
+
+/*
+ * The juiced-wumpa shine (PKTDEPTH_UI_STAMP_HUDSHINE: UI_Weapon_DrawBG's bursts behind the fruit
+ * and the held item, #23) is marked as a class of its own, not as a HUD group, so it never went
+ * below with the HUD and stayed alone on the top screen when AUTO-HIDE took the HUD away there.
+ * Each burst belongs to the group whose latched box centre is nearest to it: the fruit
+ * (N3DS_BTMH_G_WUMPA) or the held item (N3DS_BTMH_G_WEAPON). Only groups drawn last frame count
+ * (the 1P HUD exists); returns 0 otherwise, and the shine keeps its top-screen-only path.
+ */
+internal int N3DS_BtmHudShineGroup(const GrVertex *tri)
+{
+	extern int NativeWide_UiShiftX(int x);
+	static const int groups[2] = {4 /* N3DS_BTMH_G_WUMPA */, 6 /* N3DS_BTMH_G_WEAPON */};
+	const int cx = NativeWide_UiShiftX(((int)tri[0].x + (int)tri[1].x + (int)tri[2].x) / 3);
+	const int cy = ((int)tri[0].y + (int)tri[1].y + (int)tri[2].y) / 3;
+	int best = 0;
+	int bestD = 0x7FFFFFFF;
+	int i;
+
+	for (i = 0; i < 2; i++)
+	{
+		const int g = groups[i];
+
+		if (s_btmhHasBox[g] && (s_btmhIdle[g] <= 1))
+		{
+			const int dx = cx - ((s_btmhBox[g][0] + s_btmhBox[g][2]) / 2);
+			const int dy = cy - ((s_btmhBox[g][1] + s_btmhBox[g][3]) / 2);
+			const int d = (dx * dx) + (dy * dy);
+
+			if (d < bestD)
+			{
+				bestD = d;
+				best = g;
+			}
+		}
+	}
+	return best;
 }
 
 /*
@@ -3743,6 +4342,11 @@ internal void N3DS_DrawUiPass(void)
 	int i;
 
 	N3DS_UiOrderCloseRun(); /* the frame's last run is still open */
+	if (s_glyphTexDirty)
+	{
+		N3DS_GlyphTex_Flush();
+		s_glyphTexDirty = 0;
+	}
 
 	if (g_dbg_uiDump)
 	{
@@ -3804,12 +4408,20 @@ internal void N3DS_DrawUiPass(void)
  * it draws nothing, so a toggle flip or a menu frame cannot leave stale
  * segments for the next frame.
  */
+/* Low-rate race HUD (#17, N3DS_BottomPass_Begin): where the clock group was drawn on
+ * the last bottom frame (panel px x, y, w, h; w = 0 for none). A cached frame covers
+ * it with the UI picture before drawing the clock again. */
+#define N3DS_BTMH_G_CLOCK 3
+global_variable float s_btmClockPatch[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
 internal void N3DS_DrawBottomMapPass(void)
 {
 	int mapActive;
 	int fpsActive;
 	int hudActive;
 	int active;
+	int passMode = 0;
+	int cachedPass = 0;
 
 	N3DS_BtmMapCloseRun();
 	N3DS_BtmFpsCloseRun();
@@ -3840,8 +4452,12 @@ internal void N3DS_DrawBottomMapPass(void)
 	 * top screen at record time, so on another tab they are simply not shown. */
 	N3DS_BottomUi_MapLive(mapActive);
 	active = (mapActive || fpsActive || hudActive) && N3DS_BottomUi_MapTabActive();
-	if (N3DS_BottomPass_Wanted(active) && N3DS_BottomPass_Begin())
+	/* Cached frames (only in a race with the HUD below: everything but the clock is
+	 * the last frame's) draw nothing but the clock; see N3DS_BottomPass_Begin. */
+	if (N3DS_BottomPass_Wanted(active) && ((passMode = N3DS_BottomPass_Begin(active && mapActive && hudActive, s_btmClockPatch)) != 0))
 	{
+		cachedPass = (passMode == N3DS_BOTTOM_CACHED);
+		s_btmClockPatch[2] = 0.0f; /* set again below if this frame draws the clock */
 		const int dspW = (s_projectionDispW > 0) ? s_projectionDispW : 512;
 		const int dspH = (s_projectionDispH > 0) ? s_projectionDispH : 216;
 		/* Begin()'s window: the map's fitted window when the map is on screen;
@@ -3951,7 +4567,7 @@ internal void N3DS_DrawBottomMapPass(void)
 			int i;
 
 			N3DS_BottomMapDraw_Begin((float)wl, (float)wr, (float)wt, (float)wb);
-			for (i = 0; i < s_btmmSegCount; i++)
+			for (i = 0; cachedPass ? 0 : (i < s_btmmSegCount); i++)
 			{
 				const N3DS_MergeSegment *seg = &s_btmmSegs[i];
 				const int wantWrite = ((seg->blendMode != 0) && g_dbg_fxNoDepthWrite) ? 0 : 1;
@@ -3971,7 +4587,7 @@ internal void N3DS_DrawBottomMapPass(void)
 				N3DS_C3DDrawTriangles(seg->baseVertex, seg->vertCount / 3);
 			}
 
-			if (fpsActive)
+			if (fpsActive && !cachedPass)
 			{
 					/* FPS overlay through its OWN window: one display's worth
 				 * of units across the panel = the text renders at its
@@ -4021,6 +4637,14 @@ internal void N3DS_DrawBottomMapPass(void)
 				int order;
 
 				N3DS_BtmHudLayout(dspW, dspH, rect, present);
+				if (present[N3DS_BTMH_G_CLOCK])
+				{
+					/* Layout rects are in the content area, under the tab bar. */
+					s_btmClockPatch[0] = rect[N3DS_BTMH_G_CLOCK][0];
+					s_btmClockPatch[1] = rect[N3DS_BTMH_G_CLOCK][1] + (float)N3DS_BOTTOM_TAB_H;
+					s_btmClockPatch[2] = rect[N3DS_BTMH_G_CLOCK][2];
+					s_btmClockPatch[3] = rect[N3DS_BTMH_G_CLOCK][3];
+				}
 				for (order = 0; order < (int)PKTDEPTH_UI_HUD_GROUPS - 1; order++)
 				{
 					float fl, fr, ft, fb;
@@ -4033,7 +4657,7 @@ internal void N3DS_DrawBottomMapPass(void)
 					}
 					g = (order == 0) ? N3DS_BTMH_G_LISTBAR : order;
 
-					if (!present[g])
+					if (!present[g] || (cachedPass && (g != N3DS_BTMH_G_CLOCK)))
 					{
 						continue;
 					}
@@ -4968,6 +5592,7 @@ void NativeRenderer_BeginScene(void)
 	NativePerf_BeginScope(NATIVE_PERF_BUCKET_RENDERER_BEGIN_SCENE);
 	N3DS_C3DBeginFrame();
 	NativePerf_EndScope(NATIVE_PERF_BUCKET_RENDERER_BEGIN_SCENE);
+	N3DS_GlyphBeginFrame();
 	/* The depth buffer just cleared (C3D_RenderTargetClear in BeginFrame),
 	 * so this is the one legal place to restart the emission ordinal --
 	 * see NativeGpu_ResetEmitOrdinal's comment for the multi-pass trap. */
@@ -7216,6 +7841,9 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 			if (s_mergeActive && g_dbg_uiOrder && g_dbg_packetDepth && (triVerts[0].emitOrdinal >= 0xFFC0u))
 			{
 				N3DS_Vertex *uiDst;
+				N3DS_GlyphQuad glyphQuad;
+				int isGlyph = 0;
+				int shineGroup = 0;
 
 				/* Bottom-screen minimap: the resolver stamps the map block's
 				 * primitives one below the pin (see the s_btmm* block); peel
@@ -7235,6 +7863,33 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 				{
 					uiDst = N3DS_BtmHudAppend((int)(triVerts[0].emitOrdinal - PKTDEPTH_UI_STAMP_BTMHUD_BASE), s_currentBlendMode, untextured ? 0 : 1, atlasIdx);
 				}
+				else if (!untextured && (s_currentBlendMode == 0) && N3DS_GlyphPrepare(triVerts, &glyphQuad))
+				{
+					/* Sharp text: the glyph draws from its resampled copy (see N3DS_GlyphPrepare). */
+					uiDst = N3DS_UiOrderAppend(N3DS_BLEND_GLYPH_ALPHA, 1, N3DS_GLYPH_ATLAS);
+					isGlyph = (uiDst != NULL);
+				}
+				else if (g_dbg_btmMap && (triVerts[0].emitOrdinal == PKTDEPTH_UI_STAMP_HUDSHINE) && ((shineGroup = N3DS_BtmHudShineGroup(triVerts)) != 0))
+				{
+					/* Juiced-wumpa shine (#23): goes below with its group (outside the group's box,
+					 * at the group's own depth so the piece drawn after it still covers it), and
+					 * stays on the top screen only while the HUD does. */
+					N3DS_Vertex *btmDst = N3DS_BtmHudAppend(shineGroup | N3DS_BTMH_NOBOX, s_currentBlendMode, untextured ? 0 : 1, atlasIdx);
+
+					if (btmDst != NULL)
+					{
+						const s16 groupZ = (s16)((int)(PKTDEPTH_UI_STAMP_BTMHUD_BASE + (u32)shineGroup) - 32768);
+						int k;
+
+						N3DS_ConvertTriangleVerts(btmDst, triVerts, untextured, cellX, cellY, pixelBaseU, pixelBaseV, originU, originV);
+						for (k = 0; k < 3; k++)
+						{
+							btmDst[k].z = groupZ;
+							btmDst[k].w = groupZ;
+						}
+					}
+					uiDst = N3DS_BottomUi_HudBelowWanted() ? NULL : N3DS_UiOrderAppend(s_currentBlendMode, untextured ? 0 : 1, atlasIdx);
+				}
 				else
 				{
 					uiDst = N3DS_UiOrderAppend(s_currentBlendMode, untextured ? 0 : 1, atlasIdx);
@@ -7247,6 +7902,10 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 						NativePerf_BeginScope(NATIVE_PERF_BUCKET_DRAW_TRIANGLES_CONVERT);
 					}
 					N3DS_ConvertTriangleVerts(uiDst, triVerts, untextured, cellX, cellY, pixelBaseU, pixelBaseV, originU, originV);
+					if (isGlyph)
+					{
+						N3DS_GlyphFixVerts(uiDst, triVerts, &glyphQuad);
+					}
 					/* Unrouted map triangles (bottom screen off) and
 					 * picture-sprite triangles (menu/hub map sheets -- never
 					 * routed) draw in the ordinary ordered-UI list, where

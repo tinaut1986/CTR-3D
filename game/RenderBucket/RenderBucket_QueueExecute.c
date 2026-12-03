@@ -6132,7 +6132,13 @@ void RenderBucket_Execute(void *param_1, struct PrimMem *param_2)
 			const struct GameTracker *gGT = sdata->gGT;
 			int hudGroup = 0;
 
-			if ((gGT != NULL) && (gGT->numPlyrCurrGame == 1) && (gGT->drivers[0] != NULL))
+			/* Only while the player is still racing: at the finish the results screen (game/222.c)
+			 * animates the big number to its results position, and as a HUD group the bottom screen
+			 * fitted it back into the position slot every frame, where it sat half-hidden for the
+			 * whole results screen (owner-caught). From the finish on both draw where retail puts
+			 * them, on the top screen. */
+			if ((gGT != NULL) && (gGT->numPlyrCurrGame == 1) && (gGT->drivers[0] != NULL) &&
+			    ((gGT->drivers[0]->actionsFlagSet & ACTION_RACE_FINISHED) == 0))
 			{
 				if (entry->inst == gGT->drivers[0]->instBigNum)
 				{

@@ -402,6 +402,28 @@ void N3DS_C3DSetColorDoubling(int enable);
  * across this boundary like every other enum here. Deduped internally;
  * takes effect at the next recorded draw. */
 void N3DS_C3DSetBlendMode(int blendMode);
+/* Not a PS1 mode: straight alpha over (src*a + dst*(1-a)), for the sharp-text
+ * glyphs, whose texels carry 4-bit coverage instead of a punch-through bit. */
+#define N3DS_BLEND_GLYPH_ALPHA 5
+
+/*
+ * Sharp-text glyph texture (OPTIONS > CRISP TEXT; native_renderer_3ds.c owns
+ * the cache and packing). One 256x256 GPU_RGBA4 texture, allocated on first
+ * use; the renderer writes glyphs straight into its Morton-tiled storage
+ * (same 8x8 tile layout as the atlases) and flushes before the frame is drawn.
+ * Bound through N3DS_C3DBindAtlas(N3DS_GLYPH_ATLAS), so merge segments and the
+ * stereo journal carry it like any atlas. Returns NULL if it cannot be
+ * allocated (the caller then keeps the PSX path).
+ */
+#define N3DS_GLYPH_ATLAS   0xF0
+#define N3DS_GLYPH_TEX_DIM 256
+uint16_t *N3DS_GlyphTex_Storage(void);
+void N3DS_GlyphTex_Flush(void);
+/* Game units per top-screen panel pixel, horizontally, from the live projection
+ * (1.6 at a 512-wide display in 4:3 or REAL wide). */
+float N3DS_UiPsxPerPx(void);
+/* Game X at the top screen's left edge (the projection window's left; -64 in REAL wide). */
+float N3DS_UiWinLeft(void);
 
 /* Depth-WRITE mask only (the LEQUAL test stays on). Translucent content must
  * test but not write; see N3DS_MergeEmit in native_renderer_3ds.c. NOT deduped
@@ -653,7 +675,19 @@ int N3DS_CopyDisplayedTopFrame(unsigned char *dstRGB, int dstW, int dstH);
  * frame, so leaving a window matrix in place would project every following top
  * frame through it. */
 int N3DS_BottomPass_Wanted(int mapDrawing);
-int N3DS_BottomPass_Begin(void);
+/*
+ * Low-rate race HUD (#17): with allowCache set, Begin may draw the LAST bottom
+ * frame back (a GPU copy taken at this frame's begin, N3DS_BottomCacheCopy)
+ * instead of the UI picture, and then cover `patch` (x, y, w, h in panel px,
+ * w <= 0 for none: where the last frame's clock was) with the UI picture again.
+ * Returns 2 when it did that -- the caller then draws only what must stay live
+ * (the race clock) -- 1 for a full frame (clear + UI picture: draw everything),
+ * 0 when nothing is drawn. A full frame is forced at least every ~66 ms (15 Hz),
+ * and whenever the UI picture changed or no copy was taken.
+ */
+#define N3DS_BOTTOM_FULL 1
+#define N3DS_BOTTOM_CACHED 2
+int N3DS_BottomPass_Begin(int allowCache, const float *patch);
 void N3DS_BottomMapDraw_Begin(float left, float right, float top, float bottom);
 void N3DS_BottomMapDraw_SetWindow(float left, float right, float top, float bottom);
 void N3DS_BottomPass_End(void);

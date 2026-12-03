@@ -1,5 +1,16 @@
 #include <common.h>
 
+// The thrower's "my warpball" pointer is cleared when the ball dies. The thrower can be gone
+// (driverParent NULL) by then: on the PS1 the store landed harmlessly at address 0x10, on the
+// 3DS it is a data abort (crash dump in RB_Warpball_TurnAround, 2026-11-19).
+static void RB_Warpball_ClearParentThrow(struct TrackerWeapon *tw)
+{
+	if (tw->driverParent != NULL)
+	{
+		tw->driverParent->instBombThrow = NULL;
+	}
+}
+
 static const s16 s_warpballFadeScale[6 * 3] = {
     4505, 5120, 4096, 5226, 8192, 4096, 5600, 5501, 4096, 5272, 3183, 4096, 4242, 1411, 3337, 2878, 437, 1668,
 };
@@ -366,7 +377,7 @@ void RB_Warpball_TurnAround(struct Thread *t)
 		    // is null, so warpball is chasing nobody
 		    (tw->driverTarget == 0))
 		{
-			tw->driverParent->instBombThrow = 0;
+			RB_Warpball_ClearParentThrow(tw);
 
 			// play sound warpball death
 			PlaySound3D(0x4f, inst);
@@ -730,7 +741,7 @@ void RB_Warpball_ThTick(struct Thread *t)
 
 			if ((((flagsBeforeHit & TRACKER_FLAG_POWERED_UP) == 0) && (tw->driverTarget == hitDriver)) || (hitDriver->driverRank == 0))
 			{
-				tw->driverParent->instBombThrow = NULL;
+				RB_Warpball_ClearParentThrow(tw);
 				RB_Warpball_Death(t);
 				return;
 			}
@@ -754,7 +765,7 @@ void RB_Warpball_ThTick(struct Thread *t)
 
 				if (tw->driverTarget == NULL)
 				{
-					tw->driverParent->instBombThrow = NULL;
+					RB_Warpball_ClearParentThrow(tw);
 					RB_Warpball_Death(t);
 				}
 				else

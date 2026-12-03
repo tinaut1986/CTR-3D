@@ -6246,6 +6246,23 @@ internal int ProcessGouraudPoly(P_TAG *polyTag)
 		MakeTexcoordQuad(firstVertex, &poly->u0, &poly->u1, &poly->u3, &poly->u2, poly->tpage, poly->clut,
 		                 GET_TPAGE_DITHER(activeDrawEnv.tpage) || activeDrawEnv.dtd);
 		MakeColourQuad(firstVertex, shadeTexOn, &poly->r0, &poly->r1, &poly->r3, &poly->r2);
+#if defined(__3DS__)
+		/* Font glyph (NATIVE_FONTGLYPH_MARK1, game/DecalFont.c): tag its vertices
+		 * for the renderer's sharp-text path (N3DS_Glyph*, native_renderer_3ds.c).
+		 * _p0/_p1 are free on 2D quads (the GTE sub-pixel fraction only lands on
+		 * projected geometry); 3DS only, because the PC renderer reads them as
+		 * that fraction. */
+		if ((poly->pad2 == NATIVE_FONTGLYPH_MARK1) && (poly->pad3 == NATIVE_FONTGLYPH_MARK2) && !semiTrans)
+		{
+			int vi;
+
+			for (vi = 0; vi < 4; vi++)
+			{
+				firstVertex[vi]._p0 = NATIVE_GLYPH_VERTEX_TAG0;
+				firstVertex[vi]._p1 = NATIVE_GLYPH_VERTEX_TAG1;
+			}
+		}
+#endif
 
 		TriangulateQuad();
 
@@ -6909,6 +6926,17 @@ int NativeUiHud_ExtrasWanted(void)
  * mode: with the map on the bottom screen, the top screen's map slot is empty,
  * so the speedometer is the better retail-shaped default there. Retail (and
  * PC) boot to map mode; Triangle still toggles. */
+int NativeUiMap_TabShown(void)
+{
+#if defined(__3DS__)
+	extern int N3DS_BottomUi_MapTabActive(void);
+
+	return NativeUiMap_RouteActive() && N3DS_BottomUi_MapTabActive();
+#else
+	return 0;
+#endif
+}
+
 int NativeUiMap_BootHudFlags(void)
 {
 #if defined(__3DS__)

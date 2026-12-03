@@ -64,6 +64,8 @@ extern int g_dbg_depthTint;
 int g_dbg_hudAutoHide = 0;
 /* SHOW FPS (OPTIONS): the fps readout on the top screen. Saved as "showfps". */
 int g_dbg_showFps = 0;
+/* CRISP TEXT (OPTIONS): native_renderer_3ds.c owns it. Saved as "crisptext". */
+extern int g_cfg_crispText;
 #ifdef CTR_INTERNAL
 extern int g_dbg_drawMerge;
 extern int g_dbg_renderThread;
@@ -329,6 +331,27 @@ static int ui_text(int x, int y, int scale, u16 c, const char *s)
 	return x;
 }
 
+/* ui_text without the drop shadow, for text over a coloured fill (battery). */
+static void ui_text_flat(int x, int y, u16 c, const char *s)
+{
+	for (; *s != '\0'; s++, x += 6)
+	{
+		const u8 *g = ui_glyph(*s);
+		int row, col;
+
+		for (row = 0; row < 7; row++)
+		{
+			for (col = 0; col < 5; col++)
+			{
+				if (g[row] & (0x10 >> col))
+				{
+					ui_rect(x + col, y + row, 1, 1, c);
+				}
+			}
+		}
+	}
+}
+
 static int ui_text_w(int scale, const char *s)
 {
 	return (int)strlen(s) * 6 * scale;
@@ -413,8 +436,11 @@ static void ui_tab_icon(int id, int x, int y, u16 c)
 #undef R
 }
 
-/* Battery, wifi and clock at the right of the bar. Polled by Frame (s_sys*). */
+/* Battery, wifi and clock at the right of the bar. Polled by Frame (s_sys*).
+ * s_sysPercent: 0..100 from the MCU (mcu::HWC), else the PTM level (0..5) * 20,
+ * -1 when neither service is available. */
 static int s_sysBattery = 5, s_sysCharging = 0, s_sysWifi = 0, s_sysPtm = 0;
+static int s_sysMcu = 0, s_sysPercent = -1;
 static char s_sysClock[8] = "--:--";
 static int ui_poll_system(void);
 
@@ -422,30 +448,38 @@ static void ui_draw_system(void)
 {
 	const u16 frame = COL_LABEL, dim = TH->faint;
 	const int cy = 13;
-	const int bx = 299, by = cy - 4;
-	const int wx = bx - 16;
+	/* Battery: 25x13 body (room for "100" in the 5x7 font) and a 2x5 nub; the
+	 * charging bolt sits just left of it. */
+	const int bw = 25, bh = 13;
+	const int bx = UI_W - 4 - bw - 2, by = cy - 6;
+	const int wx = bx - 9 - 12;
 	int i;
 
-	ui_rect(bx, by, 15, 1, frame);
-	ui_rect(bx, by + 7, 15, 1, frame);
-	ui_rect(bx, by, 1, 8, frame);
-	ui_rect(bx + 14, by, 1, 8, frame);
-	ui_rect(bx + 15, by + 2, 2, 4, frame);
-	if (s_sysPtm)
+	ui_rect(bx, by, bw, 1, frame);
+	ui_rect(bx, by + bh - 1, bw, 1, frame);
+	ui_rect(bx, by, 1, bh, frame);
+	ui_rect(bx + bw - 1, by, 1, bh, frame);
+	ui_rect(bx + bw, by + 4, 2, 5, frame);
+	if (s_sysPercent >= 0)
 	{
-		const int w = (s_sysBattery * 11) / 5;
-		const u16 fill = s_sysCharging ? RGB(90, 210, 120)
-		                 : (s_sysBattery <= 1) ? RGB(230, 80, 60)
-		                 : (s_sysBattery == 2) ? RGB(235, 190, 70)
-		                                       : RGB(110, 205, 130);
+		const int pct = (s_sysPercent > 100) ? 100 : s_sysPercent;
+		const int w = (pct * (bw - 4) + 50) / 100;
+		const u16 fill = s_sysCharging ? RGB(60, 160, 90)
+		                 : (pct <= 15) ? RGB(190, 60, 45)
+		                 : (pct <= 30) ? RGB(190, 145, 40)
+		                               : RGB(70, 155, 90);
+		char num[4];
 
 		if (w > 0)
 		{
-			ui_rect(bx + 2, by + 2, w, 4, fill);
+			ui_rect(bx + 2, by + 2, w, bh - 4, fill);
 		}
+		snprintf(num, sizeof(num), "%d", pct);
+		/* centred; the glyphs are 5 wide on a 6 px advance */
+		ui_text_flat(bx + ((bw - (ui_text_w(1, num) - 1)) / 2), by + 3, RGB(255, 255, 255), num);
 		if (s_sysCharging)
 		{
-			/* plugged in: a lightning bolt over the battery (5x8, bit 4 = left) */
+			/* plugged in: a lightning bolt left of the battery (5x8, bit 4 = left) */
 			static const u8 bolt[8] = { 0x03, 0x06, 0x0C, 0x1E, 0x07, 0x06, 0x0C, 0x18 };
 			int row, col;
 
@@ -455,7 +489,7 @@ static void ui_draw_system(void)
 				{
 					if (bolt[row] & (0x10 >> col))
 					{
-						ui_rect(bx + 5 + col, by + row, 1, 1, RGB(255, 245, 160));
+						ui_rect(bx - 7 + col, by + 2 + row, 1, 1, RGB(255, 245, 160));
 					}
 				}
 			}
@@ -463,7 +497,7 @@ static void ui_draw_system(void)
 	}
 	else
 	{
-		ui_rect(bx + 5, by + 3, 4, 2, dim);
+		ui_rect(bx + 9, by + 5, 7, 2, dim);
 	}
 	for (i = 0; i < 3; i++)
 	{
@@ -477,14 +511,16 @@ static void ui_draw_system(void)
 enum
 {
 	OPT_HUDHIDE = 0,
-	OPT_STEREO,
 	OPT_FPSCAP,
 	OPT_SHOWFPS,
-	OPT_CPU804,
+	OPT_CRISPTEXT,
 	OPT_THEME,
 	OPT_COUNT
 };
 
+/* 3D EFFECT and CPU 804 MHZ live in DEBUG > ACTIONS (owner call: no use to a
+ * player in OPTIONS). Their saved values still load in every build. */
+#ifdef CTR_INTERNAL
 static int s_isNew3DS = -1;
 
 static int ui_is_new3ds(void)
@@ -498,33 +534,21 @@ static int ui_is_new3ds(void)
 	}
 	return s_isNew3DS;
 }
+#endif
 
 /* Two columns of 151x24 cells: the four display switches, then (below the
- * SYSTEM header) CPU 804MHZ (New 3DS only) and the THEME. */
+ * SYSTEM header) the THEME. */
 static void ui_opt_rect(int i, int *x, int *y, int *w, int *h)
 {
-	int slot = 0;
-
 	*w = 151;
 	*h = 24;
-	if (i <= OPT_SHOWFPS)
+	if (i <= OPT_CRISPTEXT)
 	{
 		*x = 6 + ((i & 1) * 157);
 		*y = 44 + ((i >> 1) * 27);
 		return;
 	}
-	if (i == OPT_CPU804)
-	{
-		if (!ui_is_new3ds())
-		{
-			*w = 0; /* no cell on an Old 3DS: nothing to hit */
-		}
-	}
-	else
-	{
-		slot = ui_is_new3ds() ? 1 : 0;
-	}
-	*x = 6 + (slot * 157);
+	*x = 6;
 	*y = 114;
 }
 
@@ -539,6 +563,8 @@ enum
 	ACT_SDLOG,
 	ACT_DEPTHTINT,
 	ACT_CAPTURE,
+	ACT_STEREO,
+	ACT_CPU804,
 	ACT_COUNT
 };
 
@@ -553,13 +579,13 @@ static void ui_sub_rect(int i, int *x, int *y, int *w, int *h)
 	*h = DBG_SUB_H;
 }
 
-/* Two columns of tall buttons (>= 24 px touch targets). */
+/* Two columns of tall buttons (>= 24 px touch targets), five rows. */
 static void ui_act_rect(int i, int *x, int *y, int *w, int *h)
 {
 	*x = (i & 1) ? 162 : 4;
-	*y = CONTENT_Y + 30 + ((i >> 1) * 38);
+	*y = CONTENT_Y + 30 + ((i >> 1) * 31);
 	*w = 154;
-	*h = 34;
+	*h = 28;
 }
 
 /* ITEMS page: two rows of  [<] [ name ] [>] [ACTION]  (give, hit). */
@@ -1232,10 +1258,12 @@ static void ui_draw_map(void)
 	ui_rect(0, CONTENT_Y, UI_W, UI_H - CONTENT_Y, COL_MAPBG);
 	if (!g_dbg_btmMap || !s_mapLive)
 	{
+		/* inside the frame (y 89..150) the fruit, both lines and their shadow take
+		 * 38 rows: start at 101 to leave 12 above and below. */
 		ui_cell(60, 86, 200, 68, COL_PANEL, COL_EDGE);
-		ui_wumpa(UI_W / 2 - 4, 94);
-		ui_text_c(UI_W / 2, 110, 1, COL_TEXT, g_dbg_btmMap ? TR("NO MAP NOW", "SIN MAPA AHORA") : TR("MINIMAP ON THE TOP SCREEN", "MAPA EN LA PANTALLA SUPERIOR"));
-		ui_text_c(UI_W / 2, 124, 1, COL_LABEL,
+		ui_wumpa(UI_W / 2 - 4, 101);
+		ui_text_c(UI_W / 2, 117, 1, COL_TEXT, g_dbg_btmMap ? TR("NO MAP NOW", "SIN MAPA AHORA") : TR("MINIMAP ON THE TOP SCREEN", "MAPA EN LA PANTALLA SUPERIOR"));
+		ui_text_c(UI_W / 2, 131, 1, COL_LABEL,
 		          g_dbg_btmMap ? TR("IT SHOWS HERE DURING A RACE", "SE VE AQUI DURANTE UNA CARRERA") : TR("SWITCHED OFF IN DEBUG", "DESACTIVADO EN DEBUG"));
 	}
 }
@@ -1253,6 +1281,7 @@ static void ui_draw_option(int i, const char *label, const char *stateText, u16 
 	ui_text(x + 6, y + 13, 1, vcol, stateText);
 }
 
+#ifdef CTR_INTERNAL
 static const char *ui_stereo_text(void)
 {
 	if (g_dbg_stereo == 2)
@@ -1261,6 +1290,7 @@ static const char *ui_stereo_text(void)
 	}
 	return ui_onoff(g_dbg_stereo);
 }
+#endif
 
 /* FRAME SKIP: OFF (60 whenever a frame fits), AUTO (60 / 30 / 20, adaptive;
  * shows the rate in force) or 30 (retail). */
@@ -1289,34 +1319,26 @@ static void ui_draw_options(void)
 {
 	static const char *const help[OPT_COUNT][2] = {
 		{ "WITH THE MAP TAB UP THE RACE HUD MOVES HERE", "AND LEAVES THE TOP SCREEN CLEAR." },
-		{ "USES THE CONSOLE 3D SLIDER. AUTO TURNS IT", "OFF WHEN THE GAME RUNS SLOW." },
 		{ "AUTO PICKS THE FRAME RATE THE CONSOLE CAN", "HOLD; 30 LOCKS IT; OFF DRAWS EVERY FRAME." },
 		{ "FPS COUNTER ON THE TOP SCREEN, TOP CENTRE.", "" },
-		{ "NEW 3DS ONLY. OFF SHOWS HOW THE GAME RUNS", "ON AN OLD 3DS." },
+		{ "GAME TEXT RESIZED TO THE PIXELS OF THE 3DS", "SCREEN. OFF = THE SCALED PS1 TEXT." },
 		{ "COLOURS OF THIS SCREEN: CRASH, NITRO, TNT", "AND OXIDE. TAP TO CHANGE." },
 	};
 	static const char *const helpEs[OPT_COUNT][2] = {
 		{ "CON LA PESTANA MAPA, EL HUD DE CARRERA PASA", "AQUI Y LA PANTALLA SUPERIOR QUEDA LIBRE." },
-		{ "USA EL CONTROL 3D DE LA CONSOLA. AUTO LO", "APAGA SI EL JUEGO VA LENTO." },
 		{ "AUTO ELIGE EL RITMO QUE AGUANTA LA CONSOLA;", "30 LO FIJA; OFF DIBUJA TODOS LOS FRAMES." },
 		{ "CONTADOR DE FPS ARRIBA, EN EL CENTRO.", "" },
-		{ "SOLO NEW 3DS. APAGADO MUESTRA COMO VA EL", "JUEGO EN UNA OLD 3DS." },
+		{ "TEXTO AJUSTADO A LOS PIXELES DE LA 3DS.", "OFF = EL TEXTO PS1 ESCALADO." },
 		{ "COLORES DE ESTA PANTALLA: CRASH, NITRO, TNT", "Y OXIDE. TOCA PARA CAMBIAR." },
 	};
 	char c[32];
-	const int newConsole = ui_is_new3ds();
 
 	ui_header(32, TR("DISPLAY", "PANTALLA"), NULL);
 	ui_draw_option(OPT_HUDHIDE, TR("AUTO-HIDE HUD", "HUD AUTOOCULTO"), ui_onoff(g_dbg_hudAutoHide), g_dbg_hudAutoHide ? COL_GOOD : TH->faint);
-	ui_draw_option(OPT_STEREO, TR("3D EFFECT", "EFECTO 3D"), ui_stereo_text(), g_dbg_stereo ? COL_TEXT : TH->faint);
 	ui_draw_option(OPT_FPSCAP, TR("FRAME SKIP", "SALTO DE FRAMES"), ui_fpscap_text(), COL_TEXT);
 	ui_draw_option(OPT_SHOWFPS, TR("SHOW FPS", "VER FPS"), ui_onoff(g_dbg_showFps), g_dbg_showFps ? COL_GOOD : TH->faint);
+	ui_draw_option(OPT_CRISPTEXT, TR("CRISP TEXT", "TEXTO NITIDO"), ui_onoff(g_cfg_crispText), g_cfg_crispText ? COL_GOOD : TH->faint);
 	ui_header(102, TR("SYSTEM", "SISTEMA"), NULL);
-	/* CPU 804 MHZ is a New 3DS switch; an Old 3DS has no clock-up, so it has no cell. */
-	if (newConsole)
-	{
-		ui_draw_option(OPT_CPU804, "CPU 804 MHZ", ui_onoff(N3DS_SpeedupEnabled()), N3DS_SpeedupEnabled() ? COL_GOOD : TH->faint);
-	}
 	snprintf(c, sizeof(c), "< %s >", TH->name);
 	ui_draw_option(OPT_THEME, TR("THEME", "TEMA"), c, COL_ACCENT);
 	ui_header(145, TR("HELP", "AYUDA"), NULL);
@@ -1617,6 +1639,21 @@ static void ui_act_label(int i, const char **name, const char **state, u16 *col)
 	case ACT_SDLOG: *name = TR("LOG TO SD", "LOG A LA SD"); on = g_dbg_sdLog; break;
 	case ACT_DEPTHTINT: *name = TR("DEPTH TINT", "TINTE PROFUNDIDAD"); on = g_dbg_depthTint; break;
 	case ACT_CAPTURE: *name = TR("CAPTURE", "CAPTURA"); *state = TR("SCREEN + DATA", "PANTALLA + DATOS"); return;
+	case ACT_STEREO:
+		*name = TR("3D EFFECT", "EFECTO 3D");
+		*state = ui_stereo_text();
+		*col = g_dbg_stereo ? COL_BTN_ON : COL_BTN_OFF;
+		return;
+	case ACT_CPU804:
+		*name = "CPU 804 MHZ";
+		if (!ui_is_new3ds())
+		{
+			*state = TR("NEW 3DS ONLY", "SOLO NEW 3DS");
+			*col = COL_BTN_OFF;
+			return;
+		}
+		on = N3DS_SpeedupEnabled();
+		break;
 	case ACT_O3DSSIM:
 		*name = "OLD 3DS SIM";
 		on = (N3DS_O3dsSimActive() != 0);
@@ -1925,19 +1962,6 @@ static void ui_press_option(int i)
 		g_dbg_hudAutoHide ^= 1;
 		N3DS_ConfigSet("hudhide", g_dbg_hudAutoHide);
 		break;
-	case OPT_STEREO:
-		/* Old 3DS / 2DS (and the simulation): AUTO -> ON -> OFF -> AUTO. A New
-		 * 3DS keeps its two states (a 2 left by the simulation reads as ON). */
-		if (N3DS_FramePaceOldClass())
-		{
-			g_dbg_stereo = (g_dbg_stereo == 2) ? 1 : (g_dbg_stereo == 1) ? 0 : 2;
-		}
-		else
-		{
-			g_dbg_stereo = g_dbg_stereo ? 0 : 1;
-		}
-		N3DS_ConfigSet("stereo", g_dbg_stereo);
-		break;
 	case OPT_FPSCAP:
 		/* AUTO -> 30 -> OFF -> AUTO. */
 		g_dbg_frameCap = (g_dbg_frameCap + 1) % 3;
@@ -1947,13 +1971,9 @@ static void ui_press_option(int i)
 		g_dbg_showFps ^= 1;
 		N3DS_ConfigSet("showfps", g_dbg_showFps);
 		break;
-	case OPT_CPU804:
-		if (s_isNew3DS > 0)
-		{
-			N3DS_SetSpeedup(!N3DS_SpeedupEnabled());
-			N3DS_ConfigSet("cpu804", N3DS_SpeedupEnabled());
-			ui_set_msg(N3DS_SpeedupEnabled() ? TR("CPU 804MHZ", "CPU 804MHZ") : TR("OLD 3DS SPEED: SLOWER", "VELOCIDAD OLD 3DS: MAS LENTO"));
-		}
+	case OPT_CRISPTEXT:
+		g_cfg_crispText ^= 1;
+		N3DS_ConfigSet("crisptext", g_cfg_crispText);
 		break;
 	case OPT_THEME:
 		s_theme = (s_theme + 1) % UI_THEMES;
@@ -2050,6 +2070,27 @@ static void ui_press_action(int i)
 	case ACT_CAPTURE:
 		N3DS_DebugLinkRequestCapture();
 		ui_set_msg(TR("CAPTURING...", "CAPTURANDO..."));
+		break;
+	case ACT_STEREO:
+		/* Old 3DS / 2DS (and the simulation): AUTO -> ON -> OFF -> AUTO. A New
+		 * 3DS keeps its two states (a 2 left by the simulation reads as ON). */
+		if (N3DS_FramePaceOldClass())
+		{
+			g_dbg_stereo = (g_dbg_stereo == 2) ? 1 : (g_dbg_stereo == 1) ? 0 : 2;
+		}
+		else
+		{
+			g_dbg_stereo = g_dbg_stereo ? 0 : 1;
+		}
+		N3DS_ConfigSet("stereo", g_dbg_stereo);
+		break;
+	case ACT_CPU804:
+		if (ui_is_new3ds())
+		{
+			N3DS_SetSpeedup(!N3DS_SpeedupEnabled());
+			N3DS_ConfigSet("cpu804", N3DS_SpeedupEnabled());
+			ui_set_msg(N3DS_SpeedupEnabled() ? TR("CPU 804MHZ", "CPU 804MHZ") : TR("OLD 3DS SPEED: SLOWER", "VELOCIDAD OLD 3DS: MAS LENTO"));
+		}
 		break;
 	case ACT_DEPTHTINT:
 		N3DS_QueueDumpReq("depthtint");
@@ -2358,6 +2399,7 @@ void N3DS_BottomUi_Init(void)
 	}
 	s_es = (lang == CFG_LANGUAGE_ES);
 	s_sysPtm = R_SUCCEEDED(ptmuInit());
+	s_sysMcu = R_SUCCEEDED(mcuHwcInit());
 	ui_poll_system();
 
 	s_dirty = 1;
@@ -2372,7 +2414,7 @@ void N3DS_BottomUi_Init(void)
  * clock is local time. */
 static int ui_poll_system(void)
 {
-	int bat = s_sysBattery, chg = s_sysCharging;
+	int bat = s_sysBattery, chg = s_sysCharging, pct = -1;
 	const int wifi = (int)osGetWifiStrength();
 	char clk[8] = "--:--";
 	time_t tt = time(NULL);
@@ -2391,13 +2433,25 @@ static int ui_poll_system(void)
 		{
 			chg = c;
 		}
+		pct = bat * 20;
+	}
+	if (s_sysMcu)
+	{
+		u8 p = 0;
+
+		if (R_SUCCEEDED(MCUHWC_GetBatteryLevel(&p)))
+		{
+			pct = (p > 100) ? 100 : p;
+		}
 	}
 	if (tm != NULL)
 	{
 		snprintf(clk, sizeof(clk), "%02d:%02d", tm->tm_hour, tm->tm_min);
 	}
-	changed = (bat != s_sysBattery) || (chg != s_sysCharging) || (wifi != s_sysWifi) || (strcmp(clk, s_sysClock) != 0);
+	changed = (bat != s_sysBattery) || (chg != s_sysCharging) || (pct != s_sysPercent) || (wifi != s_sysWifi) ||
+	          (strcmp(clk, s_sysClock) != 0);
 	s_sysBattery = bat;
+	s_sysPercent = pct;
 	s_sysCharging = chg;
 	s_sysWifi = wifi;
 	memcpy(s_sysClock, clk, sizeof(clk));
@@ -2533,14 +2587,24 @@ void N3DS_BottomUi_Frame(const struct N3DS_BottomUiGameInfo *gi)
 		}
 	}
 	{
-		/* The frame cap and AUTO 3D change on their own (OPTIONS shows both). */
+		/* The frame cap and AUTO 3D change on their own (OPTIONS shows the cap, DEBUG the 3D).
+		 * Only those tabs repaint for it: on the MAPA tab a slow Old 3DS flips AUTO back and
+		 * forth all race long, and every repaint costs a full bottom frame (#17). Opening the
+		 * tab repaints anyway. */
 		static int s_paceSig = -1;
 		const int paceSig = (N3DS_FramePaceFlipVBlanks() * 2) + N3DS_FramePaceStereoSuppressed();
 
 		if (paceSig != s_paceSig)
 		{
 			s_paceSig = paceSig;
-			s_dirty = 1;
+#ifdef CTR_INTERNAL
+			if ((tab == TAB_OPTIONS) || (tab == TAB_DEBUG))
+#else
+			if (tab == TAB_OPTIONS)
+#endif
+			{
+				s_dirty = 1;
+			}
 		}
 	}
 	{
