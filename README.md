@@ -10,6 +10,24 @@ CTR was also Nintendo's internal codename for the 3DS.
 
 The PC port is still here and still builds; see [PC builds](#pc-builds-windows-and-linux) at the bottom. Everything above that section is about the 3DS.
 
+## Screenshots
+
+Taken on a New 3DS, both screens: the race HUD and map on the bottom screen (the bottom screen's own menus follow the console's language).
+
+<p align="center">
+  <img src="docs/images/ctr3d-crash-cove.png" alt="Crash Cove, with the race HUD and map on the bottom screen" width="300">
+  &nbsp;
+  <img src="docs/images/ctr3d-crates.png" alt="Crash Cove, item crates" width="300">
+</p>
+
+<p align="center">
+  <img src="docs/images/ctr3d-main-menu.png" alt="Main menu" width="250">
+  &nbsp;
+  <img src="docs/images/ctr3d-character-select.png" alt="Character select" width="250">
+  &nbsp;
+  <img src="docs/images/ctr3d-track-select.png" alt="Track select" width="250">
+</p>
+
 ## Philosophy
 
 The goal is a game that could pass for a retail 3DS port: faithful to the original where it counts, and willing to leave PlayStation hardware quirks behind where the 3DS can do better.
