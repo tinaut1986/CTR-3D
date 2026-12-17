@@ -3535,6 +3535,11 @@ static void N3DS_FBBlurDrawRightEye(void)
  * normal 400px stereo target as soon as it goes up. Swapped here, before the
  * frame opens, so a frame never mixes the two.
  */
+int N3DS_WideSupported(void)
+{
+	return !s_isOld2ds && !s_wideRefused;
+}
+
 static void N3DS_WideApply(void)
 {
 	int want = 0;

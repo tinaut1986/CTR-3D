@@ -654,6 +654,8 @@ extern int g_cfg_wide800;
 int N3DS_TopPanelScale(void);
 int N3DS_TopPanelW(void);
 int N3DS_WideActive(void);
+/* 0 on an Old 2DS (no 800px mode) or once the wide target could not be made. */
+int N3DS_WideSupported(void);
 
 /* Copies the top screen's last completed frame (the gfx framebuffer the
  * present path fills every frame) into dstRGB as row-major RGB triplets,
