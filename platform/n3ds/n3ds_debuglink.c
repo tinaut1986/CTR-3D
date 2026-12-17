@@ -431,13 +431,21 @@ static int WriteBmp(const char *path, int w, int h, void (*row)(int y, unsigned 
 	return fclose(f) == 0;
 }
 
+/* Width of the top picture being written: 800 in wide mode (gfxIsWide), else 400. Set with the copy. */
+static int s_topShotW = 400;
+
+static int TopFbWidth(void)
+{
+	return gfxIsWide() ? 800 : 400;
+}
+
 static void TopRow(int y, unsigned char *dst, void *ctx)
 {
 	const unsigned char *fb = (const unsigned char *)ctx;
 	int x;
 
 	/* BGR8, column-major, the panel's 240 rows running up. */
-	for (x = 0; x < 400; x++)
+	for (x = 0; x < s_topShotW; x++)
 	{
 		const unsigned char *p = fb + (((x * 240) + (239 - y)) * 3);
 
@@ -513,7 +521,8 @@ static void DoShot(void)
 {
 	ShotFreeLeftovers();
 	s_shotTopName = "top.bmp";
-	s_shotTop = ShotCopyFb(GFX_TOP, GFX_LEFT, 400u * 240u * 3u);
+	s_topShotW = TopFbWidth();
+	s_shotTop = ShotCopyFb(GFX_TOP, GFX_LEFT, (unsigned)s_topShotW * 240u * 3u);
 	s_shotBot = NULL;
 	s_shotBotIsFb = 0;
 	if (N3DS_BottomUi_GpuOwned())
@@ -547,7 +556,7 @@ static void ShotWrite(int right, char *reply, unsigned cap)
 	if (s_shotTop != NULL)
 	{
 		snprintf(path, sizeof(path), LINK_DIR "/%s", s_shotTopName);
-		topOk = WriteBmp(path, 400, 240, TopRow, s_shotTop);
+		topOk = WriteBmp(path, s_topShotW, 240, TopRow, s_shotTop);
 		free(s_shotTop);
 		s_shotTop = NULL;
 	}
@@ -575,6 +584,7 @@ static void DoShotRight(void)
 		return;
 	}
 	s_shotTopName = "top-right.bmp";
+	s_topShotW = 400;
 	s_shotTop = ShotCopyFb(GFX_TOP, GFX_RIGHT, 400u * 240u * 3u);
 	snprintf(s_result, sizeof(s_result), "200 copied");
 }
@@ -653,12 +663,14 @@ static void DoCapture(void)
 	fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fw, &fh);
 	if (fb != NULL)
 	{
-		GSPGPU_InvalidateDataCache(fb, 400u * 240u * 3u);
+		s_topShotW = TopFbWidth();
+		GSPGPU_InvalidateDataCache(fb, (unsigned)s_topShotW * 240u * 3u);
 		snprintf(path, sizeof(path), "%s-top.bmp", base);
-		top = WriteBmp(path, 400, 240, TopRow, fb);
+		top = WriteBmp(path, s_topShotW, 240, TopRow, fb);
 	}
 	if (gfxIs3D() && ((fb = gfxGetFramebuffer(GFX_TOP, GFX_RIGHT, &fw, &fh)) != NULL))
 	{
+		s_topShotW = 400;
 		GSPGPU_InvalidateDataCache(fb, 400u * 240u * 3u);
 		snprintf(path, sizeof(path), "%s-top-right.bmp", base);
 		right = WriteBmp(path, 400, 240, TopRow, fb);
