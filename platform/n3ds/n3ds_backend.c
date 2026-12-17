@@ -224,7 +224,11 @@ static void N3DS_LogOpenFileLocked(void)
  * lives in one fixed place whether it was started as a .3dsx or an installed
  * CIA. Missing file or key = the built-in default.
  */
-#define N3DS_CFG_MAX 8
+/* Room for every key the port uses (22 today) and more: past this, Load drops
+ * the file's later lines and Set refuses new keys, so options silently stop
+ * being saved. It was 8 until v0.3.4, which lost every option set after the
+ * eighth (crisptext, stereo, the bottom-HUD keys...). */
+#define N3DS_CFG_MAX 48
 static struct
 {
 	char key[12];
@@ -518,6 +522,9 @@ void N3DS_EarlyInit(void)
 		g_dbg_hudAutoHide = N3DS_ConfigGet("hudhide", g_dbg_hudAutoHide);
 		g_dbg_showFps = N3DS_ConfigGet("showfps", g_dbg_showFps);
 		g_cfg_crispText = (N3DS_ConfigGet("crisptext", g_cfg_crispText) != 0) ? 1 : 0;
+		/* 800px wide mode: no menu entry yet (prototype), ctr3d.cfg or dumpreq `wide800 N`. */
+		g_cfg_wide800 = N3DS_ConfigGet("wide800", g_cfg_wide800);
+		g_cfg_wide800 = ((g_cfg_wide800 >= 0) && (g_cfg_wide800 <= 2)) ? g_cfg_wide800 : 0;
 		/* AUTO 3D by default on an Old 3DS / 2DS (and in the simulation): the
 		 * right eye yields when it alone costs the frame its cap. A saved
 		 * choice wins either way. */
@@ -1095,6 +1102,8 @@ unsigned long N3DS_LinearAfterAtlases(void)
 
 /* CFG model has a parallax panel (not an Old 2DS / New 2DS XL). Set in N3DS_GfxInit. */
 static int s_has3dPanel = 1;
+/* CFG model is an Old 2DS: the one model without the 800px wide mode (libctru gfxSetWide). */
+static int s_isOld2ds = 0;
 
 void N3DS_GfxInit(void)
 {
@@ -1140,6 +1149,7 @@ void N3DS_GfxInit(void)
 			if (R_SUCCEEDED(CFGU_GetSystemModel(&model)))
 			{
 				s_has3dPanel = (model != CFG_MODEL_2DS) && (model != CFG_MODEL_N2DSXL);
+				s_isOld2ds = (model == CFG_MODEL_2DS);
 			}
 			cfguExit();
 		}
@@ -1274,12 +1284,35 @@ void N3DS_SetTopContentFullWidth(int fullWidth)
 	s_topContentFullWidth = fullWidth;
 }
 
+/* 800px wide mode (n3ds_backend.h). s_topPanelScale is what the current frame
+ * renders at: set by N3DS_WideApply at frame begin, never mid-frame. */
+int g_cfg_wide800 = 0;
+static int s_topPanelScale = 1;
+
+int N3DS_TopPanelScale(void)
+{
+	return s_topPanelScale;
+}
+
+int N3DS_TopPanelW(void)
+{
+	return 400 * s_topPanelScale;
+}
+
+int N3DS_WideActive(void)
+{
+	return s_topPanelScale > 1;
+}
+
 int N3DS_CopyDisplayedTopFrame(unsigned char *dstRGB, int dstW, int dstH)
 {
 	u16 fbW = 0, fbH = 0;
 	u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
-	const int contentX = s_topContentFullWidth ? 0 : N3DS_TOP_CONTENT_X;
-	const int contentW = s_topContentFullWidth ? 400 : N3DS_TOP_CONTENT_W;
+	/* The framebuffer's long axis says how it was presented (400 or 800), whatever
+	 * the next frame will render at. */
+	const int fbScale = (fbH >= 800) ? 2 : 1;
+	const int contentX = s_topContentFullWidth ? 0 : (N3DS_TOP_CONTENT_X * fbScale);
+	const int contentW = (s_topContentFullWidth ? 400 : N3DS_TOP_CONTENT_W) * fbScale;
 	/*
 	 * Undo the UI pop-out. The left eye drew the HUD s_uiPopPxFrame pixels right of its place, and the
 	 * consumer (the pause background) draws this copy as one flat picture at screen depth: copied as is,
@@ -1433,6 +1466,11 @@ static void N3DS_TexEnvTexturedRGB(C3D_TexEnv *env)
 }
 static float s_stereoVecUi[2][4];
 static C3D_RenderTarget *s_renderTarget = NULL;
+/* s_renderTarget is one of these two: the 240x400 one (stereo's left eye too)
+ * or the 240x800 one of wide mode, made on first use (N3DS_WideApply). */
+static C3D_RenderTarget *s_renderTargetNarrow = NULL;
+static C3D_RenderTarget *s_renderTargetWide = NULL;
+static int s_wideRefused = 0; /* Old 2DS, or no VRAM for the wide target: never again this session */
 
 static C3D_Mtx s_projection;
 static void *s_vertexBufferMem = NULL;
@@ -1913,7 +1951,7 @@ static void N3DS_StereoLatchFrame(void)
 	s_depthTintK = N3DS_StereoConvNow() / (1.0f + N3DS_StereoPopNow());
 	s_stereoFrameActive = 0;
 
-	if (g_dbg_stereo && (s_renderTargetRight != NULL) && !N3DS_FramePaceStereoSuppressed())
+	if (g_dbg_stereo && (s_renderTargetRight != NULL) && (s_topPanelScale == 1) && !N3DS_FramePaceStereoSuppressed())
 	{
 		slider = osGet3DSliderState();
 		if (slider > 0.01f)
@@ -2246,7 +2284,7 @@ void N3DS_C3DSetProjection(float left, float right, float bottom)
 	 * it.
 	 */
 	Mtx_OrthoTilt(&s_projection, left, right, bottom, 0.0f, -32769.0f, 32769.0f, true);
-	s_uiPsxPerPx = (right - left) / (g_dbg_widescreen ? 400.0f : (float)N3DS_TOP_CONTENT_W);
+	s_uiPsxPerPx = (right - left) / ((g_dbg_widescreen ? 400.0f : (float)N3DS_TOP_CONTENT_W) * (float)s_topPanelScale);
 	s_uiWinL = left;
 	s_uiWinR = right;
 }
@@ -2603,6 +2641,7 @@ int N3DS_C3DInit(void)
 	{
 		return 0;
 	}
+	s_renderTargetNarrow = s_renderTarget;
 	C3D_RenderTargetSetOutput(s_renderTarget, GFX_TOP, GFX_LEFT, N3DS_DISPLAY_TRANSFER_FLAGS);
 
 	/*
@@ -2926,11 +2965,17 @@ static void N3DS_C3DTeardown(void)
 		C3D_RenderTargetDelete(s_renderTargetRight);
 		s_renderTargetRight = NULL;
 	}
-	if (s_renderTarget != NULL)
+	if (s_renderTargetWide != NULL)
 	{
-		C3D_RenderTargetDelete(s_renderTarget);
-		s_renderTarget = NULL;
+		C3D_RenderTargetDelete(s_renderTargetWide);
+		s_renderTargetWide = NULL;
 	}
+	if (s_renderTargetNarrow != NULL)
+	{
+		C3D_RenderTargetDelete(s_renderTargetNarrow);
+		s_renderTargetNarrow = NULL;
+	}
+	s_renderTarget = NULL;
 
 	shaderProgramFree(&s_shaderProgram);
 	if (s_shaderDvlb != NULL)
@@ -3195,6 +3240,13 @@ int g_dbg_giveItem = -1;
 int g_dbg_hitItem = -1;
 int g_dbg_fbBlurFlip = 0;
 static C3D_Tex s_fbBlurTex[2];
+/* Wide mode (800 rows, so a 256x1024 texture, 1 MiB of VRAM): made the first
+ * time the effect runs wide; there is no right eye in wide mode. */
+#define N3DS_FBBLUR_WIDE_TEX_H 1024
+static C3D_Tex s_fbBlurTexWide;
+static int s_fbBlurWideState = 0; /* 0 not allocated yet, 1 ready, -1 refused */
+static int s_fbBlurLastScale = 1; /* panel scale of the frame the colour buffer holds */
+static int s_fbBlurUseWide = 0;   /* this frame's copy went to s_fbBlurTexWide */
 static int s_fbBlurTexState = 0; /* 0 not allocated yet, 1 ready, -1 refused */
 static int s_fbBlurHasRight = 0;
 static int s_fbBlurWant = 0;     /* frames left to copy at frame begin */
@@ -3239,6 +3291,25 @@ static int N3DS_FBBlurAlloc(void)
 	return 1;
 }
 
+static int N3DS_FBBlurAllocWide(void)
+{
+	if (s_fbBlurWideState != 0)
+	{
+		return s_fbBlurWideState > 0;
+	}
+	s_fbBlurWideState = -1;
+	if (!C3D_TexInitVRAM(&s_fbBlurTexWide, N3DS_FBBLUR_TEX_W, N3DS_FBBLUR_WIDE_TEX_H, GPU_RGBA8))
+	{
+		N3DS_DebugLog("[CTR-3DS] fbblur: no VRAM for the wide copy, effect off in wide mode");
+		return 0;
+	}
+	C3D_TexSetFilter(&s_fbBlurTexWide, GPU_LINEAR, GPU_LINEAR);
+	C3D_TexSetWrap(&s_fbBlurTexWide, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+	s_fbBlurWideState = 1;
+	N3DS_DebugLog("[CTR-3DS] fbblur: wide copy texture ready (1 MB VRAM)");
+	return 1;
+}
+
 static void N3DS_FBBlurCopyTarget(C3D_RenderTarget *target, C3D_Tex *tex)
 {
 	/* One tile row: 240/8 tiles x 256 bytes in, the same plus a 2-tile gap
@@ -3249,7 +3320,7 @@ static void N3DS_FBBlurCopyTarget(C3D_RenderTarget *target, C3D_Tex *tex)
 	const u32 gapBytes = ((N3DS_FBBLUR_TEX_W - 240u) / 8u) * 256u;
 
 	GX_TextureCopy((u32 *)target->frameBuf.colorBuf, GX_BUFFER_DIM(lineBytes >> 4, 0), (u32 *)tex->data, GX_BUFFER_DIM(lineBytes >> 4, gapBytes >> 4),
-	               lineBytes * (400u / 8u), GX_TRANSFER_RAW_COPY(1));
+	               lineBytes * ((u32)target->frameBuf.height / 8u), GX_TRANSFER_RAW_COPY(1));
 }
 
 /* Frame begin, before the clears (N3DS_C3DBeginFrame). */
@@ -3263,11 +3334,34 @@ static void N3DS_FBBlurCopyPrevious(void)
 	s_fbBlurBase = -1;
 	s_fbBlurVerts = 0;
 	s_fbBlurLastStereo = s_stereoFrameActive;
+	{
+		/* The colour buffer holds the last frame only if it was drawn at this
+		 * frame's panel width (the target is a different one otherwise). */
+		const int lastScale = s_fbBlurLastScale;
+
+		s_fbBlurLastScale = s_topPanelScale;
+		if (lastScale != s_topPanelScale)
+		{
+			return;
+		}
+	}
 	if ((s_fbBlurWant <= 0) || !g_dbg_fbBlur)
 	{
 		return;
 	}
 	s_fbBlurWant--;
+	s_fbBlurUseWide = 0;
+	if (s_topPanelScale > 1)
+	{
+		if (!N3DS_FBBlurAllocWide())
+		{
+			return;
+		}
+		N3DS_FBBlurCopyTarget(s_renderTarget, &s_fbBlurTexWide);
+		s_fbBlurUseWide = 1;
+		s_fbBlurCopied = 1;
+		return;
+	}
 	if (!N3DS_FBBlurAlloc())
 	{
 		return;
@@ -3287,21 +3381,23 @@ static void N3DS_FBBlurCopyPrevious(void)
  * The window is the projection's (N3DS_C3DSetProjection keeps it). */
 static void N3DS_FBBlurTexcoord(float px, float py, s16 *u, s16 *v)
 {
-	const float vpX = g_dbg_widescreen ? 0.0f : (float)N3DS_TOP_CONTENT_X;
-	const float vpW = g_dbg_widescreen ? 400.0f : (float)N3DS_TOP_CONTENT_W;
+	const float sc = (float)s_topPanelScale;
+	const float texH = s_fbBlurUseWide ? (float)N3DS_FBBLUR_WIDE_TEX_H : (float)N3DS_FBBLUR_TEX_H;
+	const float vpX = g_dbg_widescreen ? 0.0f : (float)N3DS_TOP_CONTENT_X * sc;
+	const float vpW = (g_dbg_widescreen ? 400.0f : (float)N3DS_TOP_CONTENT_W) * sc;
 	float a = vpX + (((px - s_uiWinL) * vpW) / (s_uiWinR - s_uiWinL)); /* panel x = colour-buffer row */
 	float c = 240.0f - ((py * 240.0f) / s_projWinB);                   /* 240 - panel y = column */
 
 	if (g_dbg_fbBlurFlip & 1)
 	{
-		a = 400.0f - a;
+		a = (400.0f * sc) - a;
 	}
 	if (g_dbg_fbBlurFlip & 2)
 	{
 		c = 240.0f - c;
 	}
 	*u = (s16)(c * (2048.0f / (float)N3DS_FBBLUR_TEX_W));
-	*v = (s16)(2048.0f - (a * (2048.0f / (float)N3DS_FBBLUR_TEX_H)));
+	*v = (s16)(2048.0f - (a * (2048.0f / texH)));
 }
 
 static void N3DS_FBBlurBindDraw(int eye)
@@ -3309,7 +3405,7 @@ static void N3DS_FBBlurBindDraw(int eye)
 	/* Packet program, layout and combiner: the right eye's replay can end
 	 * inside a track/model bracket. */
 	N3DS_BindPacketDrawState();
-	C3D_TexBind(0, &s_fbBlurTex[((eye == 1) && (s_fbBlurCopied & 2)) ? 1 : 0]);
+	C3D_TexBind(0, s_fbBlurUseWide ? &s_fbBlurTexWide : &s_fbBlurTex[((eye == 1) && (s_fbBlurCopied & 2)) ? 1 : 0]);
 	N3DS_C3DSetColorDoubling(0);
 	N3DS_C3DSetBlendMode(1); /* 0.5 * dst + 0.5 * src, PS1 TRANS_50 */
 	/* Zero parallax: each eye samples its own previous picture at the same
@@ -3428,6 +3524,84 @@ static void N3DS_FBBlurDrawRightEye(void)
 	}
 }
 
+/*
+ * 800px wide mode (g_cfg_wide800, n3ds_backend.h). The top panel then takes
+ * 800 columns instead of 400: the same picture with twice the horizontal
+ * detail -- the game's 512/640-unit display gets 1.25 panel px per unit
+ * instead of 0.625, so HUD, text and textures stop losing columns. The ortho
+ * window (N3DS_C3DSetProjection) is unchanged; only the viewport and every
+ * panel-pixel quantity scale by 2. Wide and stereo exclude each other in
+ * hardware: ON turns 3D off, AUTO is wide while the slider is down and the
+ * normal 400px stereo target as soon as it goes up. Swapped here, before the
+ * frame opens, so a frame never mixes the two.
+ */
+int N3DS_WideSupported(void)
+{
+	return !s_isOld2ds && !s_wideRefused;
+}
+
+static void N3DS_WideApply(void)
+{
+	int want = 0;
+
+	if ((g_cfg_wide800 != 0) && !s_wideRefused)
+	{
+		want = 1;
+		if ((g_cfg_wide800 == 2) && g_dbg_stereo && (s_renderTargetRight != NULL) && (osGet3DSliderState() > 0.01f))
+		{
+			want = 0; /* AUTO: the slider is up, 3D wins */
+		}
+	}
+	if (want == (s_topPanelScale > 1))
+	{
+		return;
+	}
+	if (want)
+	{
+		if (s_isOld2ds)
+		{
+			s_wideRefused = 1;
+			N3DS_DebugLog("[CTR-3DS] wide800: Old 2DS has no 800px mode, staying at 400");
+			return;
+		}
+		if (s_renderTargetWide == NULL)
+		{
+			s_renderTargetWide = C3D_RenderTargetCreate(240, 800, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+			if (s_renderTargetWide == NULL)
+			{
+				char msg[80];
+
+				s_wideRefused = 1;
+				snprintf(msg, sizeof(msg), "[CTR-3DS] wide800: no VRAM for the 240x800 target (%lu KB free)", (unsigned long)(vramSpaceFree() >> 10));
+				N3DS_DebugLog(msg);
+				return;
+			}
+		}
+		C3D_RenderTargetSetOutput(s_renderTargetWide, GFX_TOP, GFX_LEFT, N3DS_DISPLAY_TRANSFER_FLAGS);
+		gfxSet3D(false);
+		gfxSetWide(true);
+		s_renderTarget = s_renderTargetWide;
+		s_topPanelScale = 2;
+	}
+	else
+	{
+		C3D_RenderTargetSetOutput(s_renderTargetNarrow, GFX_TOP, GFX_LEFT, N3DS_DISPLAY_TRANSFER_FLAGS);
+		gfxSetWide(false);
+		gfxSet3D(s_has3dPanel != 0);
+		s_renderTarget = s_renderTargetNarrow;
+		s_topPanelScale = 1;
+	}
+	/* The window is the same; the pixels across it are not. */
+	s_uiPsxPerPx = (s_uiWinR - s_uiWinL) / ((g_dbg_widescreen ? 400.0f : (float)N3DS_TOP_CONTENT_W) * (float)s_topPanelScale);
+	{
+		char msg[96];
+
+		snprintf(msg, sizeof(msg), "[CTR-3DS] wide800: top panel %d px (cfg %d), VRAM free %lu KB", N3DS_TopPanelW(), g_cfg_wide800,
+		         (unsigned long)(vramSpaceFree() >> 10));
+		N3DS_DebugLog(msg);
+	}
+}
+
 void N3DS_C3DBeginFrame(void)
 {
 	/* Latch the physical 3D slider for the whole frame BEFORE anything is
@@ -3437,6 +3611,7 @@ void N3DS_C3DBeginFrame(void)
 	 * wait rather than inside the frame bracket. */
 	const unsigned long long endProfT = N3DS_EndProfNow();
 
+	N3DS_WideApply();
 	N3DS_StereoLatchFrame();
 
 	N3DS_FrameTrace("[CTR-3DS] FrameBegin: enter (SYNCDRAW wait)");
@@ -3519,7 +3694,8 @@ void N3DS_C3DBeginFrame(void)
 	 * and full-screen packet quads (fades, pause dim) cover only the
 	 * centered 4:3 band, leaving the margins undimmed.
 	 */
-	C3D_SetViewport(0, g_dbg_widescreen ? 0 : N3DS_TOP_CONTENT_X, 240, g_dbg_widescreen ? 400 : N3DS_TOP_CONTENT_W);
+	C3D_SetViewport(0, (g_dbg_widescreen ? 0 : N3DS_TOP_CONTENT_X) * s_topPanelScale, 240,
+	                (g_dbg_widescreen ? 400 : N3DS_TOP_CONTENT_W) * s_topPanelScale);
 
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, s_uLocProjection, &s_projection);
 	/* Left eye's parallax (zero in mono) -- rides beside the projection for
@@ -5621,7 +5797,8 @@ void N3DS_StereoRenderRightEye(void)
 	C3D_FrameDrawOn(s_renderTargetRight);
 	/* Same pillarbox crop (or widescreen lift) as N3DS_C3DBeginFrame --
 	 * viewport state does not automatically follow the framebuffer binding. */
-	C3D_SetViewport(0, g_dbg_widescreen ? 0 : N3DS_TOP_CONTENT_X, 240, g_dbg_widescreen ? 400 : N3DS_TOP_CONTENT_W);
+	C3D_SetViewport(0, (g_dbg_widescreen ? 0 : N3DS_TOP_CONTENT_X) * s_topPanelScale, 240,
+	                (g_dbg_widescreen ? 400 : N3DS_TOP_CONTENT_W) * s_topPanelScale);
 	/* Frame-wide depth pair, mirroring BeginFrame's policy exactly --
 	 * whatever state the left eye's last draw left behind is not it. */
 	if (g_dbg_depthTest == 1)
@@ -6127,6 +6304,24 @@ unsigned int N3DS_ReadButtons(void)
 				if (!consumed)
 				{
 					/* not consumed -- retried next poll */
+				}
+				else if (strncmp(word, "wide800", 7) == 0)
+				{
+					/* 800px wide mode: `wide800 N` sets 0 off / 1 on / 2 AUTO; bare
+					 * toggles off <-> AUTO. Applied at the next frame begin. MUST be
+					 * matched before the `wide` token -- shared prefix. */
+					char msg[64];
+
+					if ((word[7] == ' ') && (word[8] >= '0') && (word[8] <= '2'))
+					{
+						g_cfg_wide800 = word[8] - '0';
+					}
+					else
+					{
+						g_cfg_wide800 = (g_cfg_wide800 != 0) ? 0 : 2;
+					}
+					snprintf(msg, sizeof(msg), "[CTR-3DS] wide800 request: %s", (g_cfg_wide800 == 1) ? "ON" : (g_cfg_wide800 == 2) ? "AUTO" : "off");
+					N3DS_DebugLog(msg);
 				}
 				else if (strncmp(word, "widemask", 8) == 0)
 				{
@@ -8284,6 +8479,7 @@ static void N3DS_ShowFatalMemScreen(void)
 		C3D_FrameSync();
 	}
 	N3DS_BottomUi_SetStatus("OUT OF MEMORY");
+	gfxSetWide(false); /* the text console draws a 400px panel */
 	consoleInit(GFX_TOP, NULL);
 	printf("\n  CTR 3D\n\n  Out of memory:\n  %s\n\n", (s_fatalMemWhat != NULL) ? s_fatalMemWhat : "?");
 	printf("  Needed:             %lu KiB\n", s_fatalMemBytes / 1024ul);

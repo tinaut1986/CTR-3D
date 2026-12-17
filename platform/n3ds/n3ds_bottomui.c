@@ -515,6 +515,7 @@ enum
 	OPT_SHOWFPS,
 	OPT_CRISPTEXT,
 	OPT_THEME,
+	OPT_TOPRES,
 	OPT_COUNT
 };
 
@@ -548,7 +549,7 @@ static void ui_opt_rect(int i, int *x, int *y, int *w, int *h)
 		*y = 44 + ((i >> 1) * 27);
 		return;
 	}
-	*x = 6;
+	*x = (i == OPT_TOPRES) ? 163 : 6;
 	*y = 114;
 }
 
@@ -1323,6 +1324,7 @@ static void ui_draw_options(void)
 		{ "FPS COUNTER ON THE TOP SCREEN, TOP CENTRE.", "" },
 		{ "GAME TEXT RESIZED TO THE PIXELS OF THE 3DS", "SCREEN. OFF = THE SCALED PS1 TEXT." },
 		{ "COLOURS OF THIS SCREEN: CRASH, NITRO, TNT", "AND OXIDE. TAP TO CHANGE." },
+		{ "800 = TWICE THE DETAIL ACROSS, NO 3D.", "AUTO = 800, OR 400 WITH THE 3D SLIDER UP." },
 	};
 	static const char *const helpEs[OPT_COUNT][2] = {
 		{ "CON LA PESTANA MAPA, EL HUD DE CARRERA PASA", "AQUI Y LA PANTALLA SUPERIOR QUEDA LIBRE." },
@@ -1330,6 +1332,7 @@ static void ui_draw_options(void)
 		{ "CONTADOR DE FPS ARRIBA, EN EL CENTRO.", "" },
 		{ "TEXTO AJUSTADO A LOS PIXELES DE LA 3DS.", "OFF = EL TEXTO PS1 ESCALADO." },
 		{ "COLORES DE ESTA PANTALLA: CRASH, NITRO, TNT", "Y OXIDE. TOCA PARA CAMBIAR." },
+		{ "800 = EL DOBLE DE DETALLE, SIN 3D.", "AUTO = 800, O 400 AL SUBIR EL 3D." },
 	};
 	char c[32];
 
@@ -1341,6 +1344,16 @@ static void ui_draw_options(void)
 	ui_header(102, TR("SYSTEM", "SISTEMA"), NULL);
 	snprintf(c, sizeof(c), "< %s >", TH->name);
 	ui_draw_option(OPT_THEME, TR("THEME", "TEMA"), c, COL_ACCENT);
+	if (!N3DS_WideSupported())
+	{
+		ui_draw_option(OPT_TOPRES, TR("TOP SCREEN", "PANT. SUPERIOR"), TR("400 (NO 800)", "400 (SIN 800)"), TH->faint);
+	}
+	else
+	{
+		/* What is asked for, and in AUTO what is on screen now. */
+		snprintf(c, sizeof(c), "%s", (g_cfg_wide800 == 1) ? "800" : (g_cfg_wide800 == 2) ? (N3DS_WideActive() ? "AUTO (800)" : "AUTO (400)") : "400");
+		ui_draw_option(OPT_TOPRES, TR("TOP SCREEN", "PANT. SUPERIOR"), c, (g_cfg_wide800 != 0) ? COL_GOOD : COL_TEXT);
+	}
 	ui_header(145, TR("HELP", "AYUDA"), NULL);
 	if ((s_optSel >= 0) && (s_optSel < OPT_COUNT))
 	{
@@ -1974,6 +1987,14 @@ static void ui_press_option(int i)
 	case OPT_CRISPTEXT:
 		g_cfg_crispText ^= 1;
 		N3DS_ConfigSet("crisptext", g_cfg_crispText);
+		break;
+	case OPT_TOPRES:
+		/* 400 -> 800 -> AUTO -> 400; applied at the next frame begin. */
+		if (N3DS_WideSupported())
+		{
+			g_cfg_wide800 = (g_cfg_wide800 + 1) % 3;
+			N3DS_ConfigSet("wide800", g_cfg_wide800);
+		}
 		break;
 	case OPT_THEME:
 		s_theme = (s_theme + 1) % UI_THEMES;
