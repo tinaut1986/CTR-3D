@@ -645,6 +645,16 @@ void N3DS_TrackDraw_End(void);
  * samples the region the game actually drew. */
 void N3DS_SetTopContentFullWidth(int fullWidth);
 
+/* 800px wide mode (gfxSetWide). The panel keeps its shape; only the number of
+ * pixels across doubles, so every panel-pixel quantity above (N3DS_TOP_CONTENT_*,
+ * the 400-px panel) scales by N3DS_TopPanelScale(): 1 normally, 2 in wide mode.
+ * g_cfg_wide800: 0 off, 1 on (3D off), 2 AUTO (wide while the 3D slider is down).
+ * Applied at frame begin; refused on an Old 2DS (no wide mode in hardware). */
+extern int g_cfg_wide800;
+int N3DS_TopPanelScale(void);
+int N3DS_TopPanelW(void);
+int N3DS_WideActive(void);
+
 /* Copies the top screen's last completed frame (the gfx framebuffer the
  * present path fills every frame) into dstRGB as row-major RGB triplets,
  * nearest-resampled from the pillarboxed CONTENT region (N3DS_TOP_CONTENT_*,
