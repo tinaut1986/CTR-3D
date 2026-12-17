@@ -224,7 +224,11 @@ static void N3DS_LogOpenFileLocked(void)
  * lives in one fixed place whether it was started as a .3dsx or an installed
  * CIA. Missing file or key = the built-in default.
  */
-#define N3DS_CFG_MAX 8
+/* Room for every key the port uses (22 today) and more: past this, Load drops
+ * the file's later lines and Set refuses new keys, so options silently stop
+ * being saved. It was 8 until v0.3.4, which lost every option set after the
+ * eighth (crisptext, stereo, the bottom-HUD keys...). */
+#define N3DS_CFG_MAX 48
 static struct
 {
 	char key[12];
