@@ -1,5 +1,9 @@
 #include <common.h>
 
+#ifdef CTR_NATIVE
+#include <platform/native_model_gate.h>
+#endif
+
 #define RENDER_WEATHER_XY_MASK   0xfffeffffu
 #define RENDER_WEATHER_WRAP_MASK 0x07fe07ffu
 
@@ -255,6 +259,14 @@ void RenderWeather(struct PushBuffer *pb, struct PrimMem *primMem, struct RainBu
 	state1 = 0x493583fe;
 	RenderWeather_NextRng(&state0, &state1, &rngXY, &rngZ);
 
+#ifdef CTR_NATIVE
+	/* The same drops through the lean projection (platform/native_model_gate.c)
+	 * instead of one software RTPT each. */
+	struct NativeModelGate gate;
+
+	NativeModelGate_Load(&gate);
+	NativeModelGate_LineBegin();
+#endif
 	while (particleCount != 0)
 	{
 		u32 xy0;
@@ -272,9 +284,11 @@ void RenderWeather(struct PushBuffer *pb, struct PrimMem *primMem, struct RainBu
 			xy0 &= RENDER_WEATHER_XY_MASK;
 			xy1 &= RENDER_WEATHER_XY_MASK;
 
+#ifndef CTR_NATIVE
 			MTC2(xy0, 0);
 			MTC2(xy1, 2);
 			MTC2(xy1, 4);
+#endif
 
 			z0 = ((rngZ + (u32)startZ) & 0x7ff);
 			z1 = ((rngZ + (u32)endZ) & 0x7ff);
@@ -287,6 +301,18 @@ void RenderWeather(struct PushBuffer *pb, struct PrimMem *primMem, struct RainBu
 				z0 -= scratch->centerZ;
 				z1 -= scratch->centerZ;
 
+#ifdef CTR_NATIVE
+				struct NativeModelGateLine drop;
+
+				gteFlag = NativeModelGate_Line(&gate, xy0, z0, xy1, z1, &drop) ? 0 : (1u << 17);
+				RenderWeather_NextRng(&state0, &state1, &rngXY, &rngZ);
+				if (gteFlag != 0)
+				{
+					continue;
+				}
+				sxy0 = drop.sxy[0];
+				sxy1 = drop.sxy[1];
+#else
 				MTC2(z0, 1);
 				MTC2(z1, 3);
 				MTC2(z1, 5);
@@ -297,9 +323,13 @@ void RenderWeather(struct PushBuffer *pb, struct PrimMem *primMem, struct RainBu
 				sxy0 = MFC2(12);
 				gteFlag = CFC2(31);
 				sxy1 = MFC2(13);
+#endif
 
 				if (RenderWeather_IsVisible(gteFlag, sxy0, sxy1, screenBounds))
 				{
+#ifdef CTR_NATIVE
+					NativeModelGate_LineStore(&drop);
+#endif
 					LINE_G2 *line = (LINE_G2 *)prim;
 
 					CtrGpu_WriteColorCode(&line->r0, scratch->colorTop);

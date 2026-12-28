@@ -91,6 +91,23 @@ static inline s32 NativeModelGate_Nclip(const struct NativeModelGateFifo *f)
 	return (sx0 * sy1) + (sx1 * sy2) + (sx2 * sy0) - (sx0 * sy2) - (sx1 * sy0) - (sx2 * sy1);
 }
 
+// A two-point line (RenderWeather's rain drops): retail projects it with an RTPT
+// whose third vertex repeats the second, then tests FLAG bit 17 (divide
+// overflow). Same SXY for both points; returns 0 where that bit would be set.
+// Nothing goes to the capture table until the caller has seen that the line is on
+// the screen: NativeModelGate_LineStore does the op's stores then.
+struct NativeModelGateLine
+{
+	u32 sxy[2];
+	s64 full[2][2];
+	s32 q[2];
+	u32 xy[2], z[2];
+	u16 sz[2];
+};
+void NativeModelGate_LineBegin(void);
+int NativeModelGate_Line(const struct NativeModelGate *g, u32 xy0, u32 z0, u32 xy1, u32 z1, struct NativeModelGateLine *out);
+void NativeModelGate_LineStore(const struct NativeModelGateLine *line);
+
 // The fast accept test (g_dbg_modelFast, dumpreq `mdlfast`, default on) for a
 // gated instance: the triangle's three vertices in camera space (the gate's
 // MAC sums, no divide, no screen coordinates), rejected when a depth leaves
