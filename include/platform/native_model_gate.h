@@ -126,6 +126,20 @@ void NativeModelGate_LineStore(const struct NativeModelGateLine *line);
 #define NATIVE_LINE_DEPTH_PAD 0xA7000000u
 extern int g_dbg_lineRun;
 
+// One star (game/RenderStars.c), whose position never changes: RTPS with no
+// translation, for the ones the frame can show.
+struct NativeModelGateStar
+{
+	s16 x, y, z;
+	u8 grey, _pad;
+};
+#define NATIVE_STAR_MARGIN 64
+extern int g_dbg_starFast; // dumpreq `starfast`: 0 = the retail loop and the generic walk
+
+// Projects the stars [0, count) and writes one TILE_1 (tag word left alone) for each
+// visible one from prim on. Returns how many it wrote.
+int NativeModelGate_Stars(const struct NativeModelGate *g, const struct NativeModelGateStar *stars, int count, u32 *prim);
+
 // The fast accept test (g_dbg_modelFast, dumpreq `mdlfast`, default on) for a
 // gated instance: the triangle's three vertices in camera space (the gate's
 // MAC sums, no divide, no screen coordinates), rejected when a depth leaves

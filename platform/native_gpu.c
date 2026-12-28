@@ -5537,6 +5537,84 @@ internal u8 *NativeGpu_LineRun(u8 *packet, u32 *walkIterations)
 	}
 	return node;
 }
+
+/*
+ * TILE_1 run, for the stars (game/RenderStars.c): several hundred one-pixel tiles
+ * back to back in one OT slot. As NativeGpu_LineRun, called after the generic walk
+ * parsed `packet`. Only inside the stretch of addresses whose tag flags the walk
+ * just looked up, with the sky's flag up: the depth is then the far plane for every
+ * tile, and nothing about the state can change between two of them.
+ */
+internal u8 *NativeGpu_StarRun(u8 *packet, u32 *walkIterations)
+{
+	uintptr_t lo, hi;
+	float ofsX, ofsY;
+	int ox, oy;
+	u8 *node = packet;
+	uintptr_t rHost = 0;
+	u32 rTok0 = 1, rTok1 = 0;
+
+	if (!g_dbg_starFast || !g_dbg_packetDepth || !g_dbg_skyFar || !s_skyNodeActive || !NativeGpu_IsStarPacket((uintptr_t)packet))
+	{
+		return node;
+	}
+	lo = s_tagMemoLast->lo;
+	hi = s_tagMemoLast->hi;
+
+	DrawEnvOffset(&ofsX, &ofsY);
+	ox = (int)ofsX;
+	oy = (int)ofsY;
+	while (*walkIterations < 65536)
+	{
+		const u32 token = CTR_GPU_ReadTagWord(node) & 0x00ffffffu;
+		const TILE_1 *tile;
+		GrVertex v;
+		GrVertex *out;
+		u8 *next;
+
+		if (NativeGpuLinks_IsTerminator(token) || (((token < rTok0) || (token >= rTok1)) && !NativeGpuLinks_TokenRange(token, &rHost, &rTok0, &rTok1)))
+		{
+			break;
+		}
+		next = (u8 *)(rHost + (uintptr_t)(token - rTok0));
+		if (((uintptr_t)next < lo) || ((uintptr_t)next >= hi) || (((uintptr_t)next & 3u) != 0) || (getlen(next) != 2) || ((((const u32 *)next)[P_LEN] >> 24) != 0x68u))
+		{
+			break;
+		}
+		GTECapture_MarkOTNode(next);
+		(*walkIterations)++;
+		node = next;
+		tile = (const TILE_1 *)node;
+
+		/* MakeVertexRect, MakeTexcoordQuadZero, MakeColourQuad, TriangulateQuad's
+		 * order, and the flat stamp: 0, the far plane. */
+		memset(&v, 0, sizeof(v));
+		v.x = (s16)(tile->x0 + ox);
+		v.y = (s16)(tile->y0 + oy);
+		v.bright = 1;
+		v.r = tile->r0;
+		v.g = tile->g0;
+		v.b = tile->b0;
+		v.a = 255;
+		(void)NativeGpu_NextDepthStamp();
+		out = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
+		out[0] = v;
+		v.y++;
+		out[1] = v;
+		out[3] = v;
+		v.x++;
+		out[5] = v;
+		v.y--;
+		out[2] = v;
+		out[4] = v;
+		s_gpu.vertexIndex += 6;
+		s_gpu.emitOrdinal++;
+		s_pktDepthFlatFallback++;
+		s_pktDepth2.wldFlat++;
+		NativeGpu_RecordContentAdvance();
+	}
+	return node;
+}
 #endif
 
 void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
@@ -5835,6 +5913,10 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 					else if ((tagLength == 4) && ((((const u32 *)basePacket)[P_LEN] >> 26) == (0x50u >> 2)))
 					{
 						basePacket = NativeGpu_LineRun(basePacket, &otWalkIterations);
+					}
+					else if ((tagLength == 2) && ((((const u32 *)basePacket)[P_LEN] >> 24) == 0x68u))
+					{
+						basePacket = NativeGpu_StarRun(basePacket, &otWalkIterations);
 					}
 #endif
 				}

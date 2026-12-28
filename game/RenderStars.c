@@ -17,6 +17,21 @@ CTR_STATIC_ASSERT(offsetof(TILE_1, x0) == 0x08);
 extern void NativeGpu_MarkStarRange(uintptr_t start, uintptr_t end);
 #endif
 
+#ifdef CTR_NATIVE
+#include <platform/native_model_gate.h>
+
+// The stars never move: only the camera's rotation changes. Their directions and
+// colours are made once per (spread, seed) and kept.
+#define RENDER_STARS_MAX 2048
+static struct
+{
+	int count; // how many are made; they come in a fixed order
+	int spread, seedShift;
+	u32 state0, state1;
+	struct NativeModelGateStar star[RENDER_STARS_MAX];
+} s_renderStars;
+#endif
+
 static s32 RenderStars_MulLowShift(s32 value, s32 scale)
 {
 	return (s32)(u32)((s64)value * (s64)scale) >> 12;
@@ -64,6 +79,69 @@ static int RenderStars_IsVisible(u32 gteFlag, u32 sxy)
 
 	return ((s32)((u32)bounds << 16) >= 0);
 }
+
+#ifdef CTR_NATIVE
+// The first `count` stars of the retail loop below, same arithmetic.
+static const struct NativeModelGateStar *RenderStars_Table(int count, int spread, int seedShift)
+{
+	int i;
+
+	if (count > RENDER_STARS_MAX)
+	{
+		return NULL;
+	}
+	if ((s_renderStars.count == 0) || (s_renderStars.spread != spread) || (s_renderStars.seedShift != seedShift))
+	{
+		s_renderStars.count = 0;
+		s_renderStars.spread = spread;
+		s_renderStars.seedShift = seedShift;
+		s_renderStars.state0 = 0x30125400;
+		s_renderStars.state1 = 0x493583fe;
+	}
+	for (i = s_renderStars.count; i < count; i++)
+	{
+		struct NativeModelGateStar *star = &s_renderStars.star[i];
+		u32 seedX = RenderStars_NextRngSelfOr(&s_renderStars.state0, &s_renderStars.state1);
+		u32 seedY = RenderStars_NextRngWithOr(&s_renderStars.state0, &s_renderStars.state1, seedX);
+		u32 seedZ = RenderStars_NextRngWithOr(&s_renderStars.state0, &s_renderStars.state1, seedX);
+		s32 starX = (s32)seedX >> 20;
+		s32 starY = (s32)seedY >> (seedShift & 0x1f);
+		s32 starZ = (s32)seedZ >> 20;
+		s32 big, a, b, t, scale;
+		u32 packedXY;
+
+		if ((starY < 0) && (spread == 0))
+		{
+			starY = -starY;
+		}
+		// The largest of the three plus a quarter of each of the others.
+		big = (starX < 0) ? -starX : starX;
+		a = (starY < 0) ? -starY : starY;
+		b = (starZ < 0) ? -starZ : starZ;
+		if (big <= a)
+		{
+			t = big;
+			big = a;
+			a = t;
+		}
+		if (big <= b)
+		{
+			t = big;
+			big = b;
+			b = t;
+		}
+		scale = 0x01000000 / (big + (a >> 2) + (b >> 2));
+
+		star->x = (s16)RenderStars_MulLowShift(starX, scale);
+		star->y = (s16)RenderStars_MulLowShift(starY, scale);
+		star->z = (s16)RenderStars_MulLowShift(starZ, scale);
+		packedXY = (u32)(u16)star->x | ((u32)RenderStars_MulLowShift(starY, scale) << 16);
+		star->grey = (u8)((RenderStars_NextRngWithOr(&s_renderStars.state0, &s_renderStars.state1, packedXY) >> 24) | 0x40);
+	}
+	s_renderStars.count = (count > s_renderStars.count) ? count : s_renderStars.count;
+	return s_renderStars.star;
+}
+#endif
 
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x8006e26c-0x8006e588
 void RenderStars(struct PushBuffer *pb, struct PrimMem *primMem, struct Stars *stars, u8 numPlyr)
@@ -113,6 +191,26 @@ void RenderStars(struct PushBuffer *pb, struct PrimMem *primMem, struct Stars *s
 		state0 = 0x30125400;
 		state1 = 0x493583fe;
 
+#ifdef CTR_NATIVE
+		if (g_dbg_starFast)
+		{
+			const struct NativeModelGateStar *table = RenderStars_Table(starIndex + 1, spread, seedShift);
+
+			if (table != NULL)
+			{
+				struct NativeModelGate gate;
+				int n;
+
+				NativeModelGate_Load(&gate);
+				for (n = NativeModelGate_Stars(&gate, table, starIndex + 1, prim); n > 0; n--)
+				{
+					CtrGpu_LinkPacket24(ot, &((TILE_1 *)prim)->tag, prim, 0x02000000);
+					prim += sizeof(TILE_1) / sizeof(*prim);
+				}
+				starIndex = -1;
+			}
+		}
+#endif
 		while (starIndex >= 0)
 		{
 			s32 starX;
