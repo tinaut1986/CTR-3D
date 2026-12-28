@@ -46,7 +46,7 @@ fi
 # The Homebrew Launcher shows the SMDH publisher under the icon. It comes from the
 # CTR_NATIVE_AUTHOR cache variable, and a build directory configured before a rename
 # keeps the old value until it is reconfigured with -DCTR_NATIVE_AUTHOR=...
-EXPECTED_AUTHOR="${CTR_AUTHOR:-CTR 3D}"
+EXPECTED_AUTHOR="${CTR_AUTHOR:-Tinaut1986 (based on zando95 / CTR-tools)}"
 mapfile -t SMDH_TEXT < <(python - "${CTR_3DSX}" <<'PYEOF'
 import struct, sys
 data = open(sys.argv[1], 'rb').read()

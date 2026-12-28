@@ -1364,14 +1364,17 @@ static void ui_draw_options(void)
 	{
 		ui_text(6, 160, 1, COL_LABEL, TR("TAP A SETTING TO CHANGE IT.", "TOCA UN AJUSTE PARA CAMBIARLO."));
 	}
-	ui_wumpa(6, 223);
+	/* Who makes the port and where it comes from: its installers get shared without the page. */
+	ui_wumpa(6, 212);
+	ui_text(20, 210, 1, COL_LABEL, "CTR 3D BY TINAUT1986");
+	ui_text(314 - ui_text_w(1, CTR_NATIVE_VERSION) + 1, 210, 1, TH->faint, CTR_NATIVE_VERSION);
 	if (s_msg[0] != '\0')
 	{
-		ui_text(20, 224, 1, COL_GOOD, s_msg);
+		ui_text(20, 221, 1, COL_GOOD, s_msg);
 	}
 	else
 	{
-		ui_text(20, 224, 1, TH->faint, "CTR 3D " CTR_NATIVE_VERSION);
+		ui_text(20, 221, 1, TH->faint, "GITHUB.COM/TINAUT1986/CTR-3D");
 	}
 }
 
