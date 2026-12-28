@@ -61,6 +61,7 @@ void Unknown_8006c49c(u32 *a, u32 *b, u32 *c, u32 *d, u32 *e) { (void)a; (void)b
 void Unknown_8006c558(u32 *a, u32 *b, u32 *c, u32 *d, u32 *e) { (void)a; (void)b; (void)c; (void)d; (void)e; }
 void Unknown_8006c600(u32 a, u32 b, u32 c, u32 d, u32 e) { (void)a; (void)b; (void)c; (void)d; (void)e; }
 void MATRIX_SET_r11r12r13r14r15(u32 a, u32 b, u32 c, u32 d, u32 e) { (void)a; (void)b; (void)c; (void)d; (void)e; }
+int NativeUiHud_LeanBuild(void) { return 0; } /* game/RenderBucket: the lean HUD frames */
 s32 SquareRoot0_stub(s32 v) { return v >> 1; }
 u32 NativeGpuLinks_FromHostPointer(const void *p) { return (u32)(uintptr_t)p & 0xffffff; }
 #include "platform/native_gte_capture.c"

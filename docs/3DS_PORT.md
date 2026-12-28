@@ -525,6 +525,15 @@ later in the lap 36.5 -> 39.5 fps. Memory: 1 chunk of 256 KiB and one atlas. The
 `[MDLRES]` log line has the counters. The 3D (stereo) replay of these draws has not
 been run on a console yet.
 
+The sky dome is a mesh too (`platform/native_sky_mesh.c`, dumpreq `skyres`): retail
+projected and linked its faces every frame, now `DrawSky_Full` only records the camera's
+rotation and the renderer draws the dome in one call, after the backdrop fill and the
+horizon glow and before the track. Those two leave the depth buffer untouched and the
+dome's rows are scaled so that its depth is the far end. Index lists are prebuilt for the
+eight yaw sectors, in the order the ordering table gave the faces. A dome with a non-zero
+OT offset, or too large, stays on the packets. Old 2DS, Crash Cove, same spot: 49 -> 57 fps
+(debug build), 20.4 -> 17.5 ms a frame.
+
 `tests/perf-parity/resident_main.c` (run by `run.sh`) holds the meshes against the
 walk; `CTR_DISC_IMAGE=<ctr-u.bin>` adds every model and frame of the disc.
 

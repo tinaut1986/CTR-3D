@@ -76,6 +76,7 @@ global_variable u32 s_mresChunkUsed;
 global_variable int s_mresFull; /* out of memory or table room: logged once per level */
 
 global_variable int s_mresResetPending;
+global_variable u32 s_mresGeneration; /* counts resets: memory taken under an older one is gone */
 global_variable u32 s_mresFrameNo;
 global_variable u32 s_mresLastUse;
 global_variable u32 s_mresCheckedBumps;
@@ -144,6 +145,7 @@ internal void ModelRes_Reset(void)
 	memset(s_mresMeshHash, 0, sizeof(s_mresMeshHash));
 	memset(s_mresFrameHash, 0, sizeof(s_mresFrameHash));
 	memset(s_mresUnitY, 0, sizeof(s_mresUnitY));
+	s_mresGeneration++;
 	s_mresResetPending = 0;
 }
 
@@ -159,7 +161,7 @@ internal int ModelRes_Ready(void)
 	{
 		return 1;
 	}
-	if ((s_mresMeshCount != 0) && ((s_mresFrameNo - s_mresLastUse) < MODELRES_IDLE_FRAMES))
+	if ((s_mresChunkCount != 0) && ((s_mresFrameNo - s_mresLastUse) < MODELRES_IDLE_FRAMES))
 	{
 		return 0;
 	}

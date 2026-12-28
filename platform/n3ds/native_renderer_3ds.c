@@ -2807,6 +2807,11 @@ int g_dbg_fxNoDepthWrite = 1;
 int g_dbg_noFx;
 global_variable int s_mergeDepthWriteState = -1;
 
+/* Set around the backdrop and sky quads: what is behind everything leaves the
+ * depth buffer cleared, so the resident dome (NativeSkyMesh_Issue), which lies
+ * deeper than their far pin, still lands on top of them. */
+global_variable int s_mergeNoDepthWrite = 0;
+
 internal void N3DS_MergeEmit(int blendMode, int doubling, int atlas, int baseVertex, int vertCount, int *lastDoubling)
 {
 	/*
@@ -2841,7 +2846,7 @@ internal void N3DS_MergeEmit(int blendMode, int doubling, int atlas, int baseVer
 		/* Memoized here rather than in the backend so a frame of all-opaque
 		 * merge segments costs zero extra GPU state changes, matching what the
 		 * doubling tracker above already does. */
-		const int wantWrite = ((blendMode != 0) && g_dbg_fxNoDepthWrite) ? 0 : 1;
+		const int wantWrite = (((blendMode != 0) && g_dbg_fxNoDepthWrite) || s_mergeNoDepthWrite) ? 0 : 1;
 
 		if (wantWrite != s_mergeDepthWriteState)
 		{
@@ -2862,7 +2867,7 @@ internal void N3DS_MergeEmit(int blendMode, int doubling, int atlas, int baseVer
 	 * re-issues the outcome. vertCount is raw vertices, same as this call's
 	 * own parameter (the replay's C3D_DrawArrays takes vertices directly).
 	 * No-op unless this frame latched stereo. */
-	N3DS_StereoRecordPacket(blendMode, doubling, ((blendMode != 0) && g_dbg_fxNoDepthWrite) ? 0 : 1, atlas, baseVertex, vertCount);
+	N3DS_StereoRecordPacket(blendMode, doubling, (((blendMode != 0) && g_dbg_fxNoDepthWrite) || s_mergeNoDepthWrite) ? 0 : 1, atlas, baseVertex, vertCount);
 }
 
 /*
@@ -5660,8 +5665,18 @@ void NativeRenderer_EndScene(void)
 		 * -32768), LEQUAL passes on equal, so the later sky draw wins the
 		 * tie and layers over the fill -- bg color, then gradient/dome,
 		 * then everything real, retail's stack. */
+		extern void NativeSkyMesh_Issue(void);
+
+		s_mergeNoDepthWrite = 1;
 		N3DS_DrawBackdropPass();
 		N3DS_DrawSkyPass();
+		s_mergeNoDepthWrite = 0;
+		if (s_mergeDepthWriteState == 0)
+		{
+			s_mergeDepthWriteState = 1;
+			N3DS_C3DSetDepthWrite(1);
+		}
+		NativeSkyMesh_Issue();
 	}
 	endProfT = N3DS_EndProfMark(N3DS_ENDPROF_SKY, endProfT);
 

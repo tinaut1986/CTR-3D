@@ -6627,6 +6627,13 @@ unsigned int N3DS_ReadButtons(void)
 
 					N3DS_DebugLog(N3DS_SamplerToggle() ? "[CTR-3DS] sampler: ON ([SAMPLE] every [PERF] window)" : "[CTR-3DS] sampler: OFF");
 				}
+				else if (strncmp(word, "skyres", 6) == 0)
+				{
+					extern int g_dbg_skyResident;
+
+					g_dbg_skyResident = (word[6] == ' ') ? (atoi(&word[7]) != 0) : !g_dbg_skyResident;
+					N3DS_DebugLog(g_dbg_skyResident ? "[CTR-3DS] skyres: ON (sky dome drawn from a resident mesh)" : "[CTR-3DS] skyres: OFF (packets)");
+				}
 				else if (strncmp(word, "mdlres", 6) == 0)
 				{
 					extern int g_dbg_modelResident;
