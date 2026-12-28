@@ -322,6 +322,17 @@ void UI_DrawDriverIcon(struct Icon *icon, s16 posX, s16 posY, struct PrimMem *pr
 	int bottomY = (g_uiDriverIconNoClip || ((posY + scaledHeight) < UI_DRIVER_ICON_EUR_CLIP_LIMIT)) ? (posY + scaledHeight) : UI_DRIVER_ICON_EUR_CLIP_MAX;
 #endif
 
+#if defined(CTR_NATIVE)
+	// Below the clip line the icon is a quad of no height, and its bottom V has
+	// wrapped above the texture into the display buffer. The PSX draws nothing;
+	// the native renderer would still read the screen back and decode whole
+	// pages for it, every frame a rank change slides an icon through there.
+	if (topY == bottomY)
+	{
+		return;
+	}
+#endif
+
 	p->tag.size = (sizeof(*p) - sizeof(p->tag)) / sizeof(u32);
 	p->colorCode.code.code = UI_DRIVER_ICON_FT4_CODE;
 
