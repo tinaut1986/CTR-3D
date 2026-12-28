@@ -101,6 +101,31 @@ static inline s32 NativeModelGate_Nclip(const struct NativeModelGateFifo *f)
 	return (sx0 * sy1) + (sx1 * sy2) + (sx2 * sy0) - (sx0 * sy2) - (sx1 * sy0) - (sx2 * sy1);
 }
 
+// A two-point line (RenderWeather's rain drops): retail projects it with an RTPT
+// whose third vertex repeats the second, then tests FLAG bit 17 (divide
+// overflow). Same SXY for both points; returns 0 where that bit would be set.
+// Nothing goes to the capture table until the caller has seen that the line is on
+// the screen: NativeModelGate_LineStore does the op's stores then.
+struct NativeModelGateLine
+{
+	u32 sxy[2];
+	s64 full[2][2];
+	s32 q[2];
+	u32 xy[2], z[2];
+	u16 sz[2];
+};
+void NativeModelGate_LineBegin(void);
+int NativeModelGate_Line(const struct NativeModelGate *g, u32 xy0, u32 z0, u32 xy1, u32 z1, struct NativeModelGateLine *out);
+void NativeModelGate_LineStore(const struct NativeModelGateLine *line);
+
+// A line packet may carry its own depth in the word BEFORE its tag, so it needs no
+// trip through the capture table: this signature over the farther point's SZ3.
+// NativeGpu_LineRun reads it on lines whose r1 word has NATIVE_LINE_DEPTH_PAD in its
+// unused top byte; any other walker just sees an ordinary LINE_G2.
+#define NATIVE_LINE_DEPTH_SIG 0x5D3A0000u
+#define NATIVE_LINE_DEPTH_PAD 0xA7000000u
+extern int g_dbg_lineRun;
+
 // The fast accept test (g_dbg_modelFast, dumpreq `mdlfast`, default on) for a
 // gated instance: the triangle's three vertices in camera space (the gate's
 // MAC sums, no divide, no screen coordinates), rejected when a depth leaves

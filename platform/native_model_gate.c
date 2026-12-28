@@ -272,6 +272,83 @@ u32 NativeModelGate_Rtps(struct NativeModelGate *g, int reuseFirstVertex, u32 xy
 	return flag;
 }
 
+void NativeModelGate_LineBegin(void)
+{
+#if CTR_NATIVE_GTE_CAPTURE
+	/* GTE_NoteMatrixForOp, once: every line shares the control words. */
+	if (g_dbg_gteCapture == 1)
+	{
+		GTECapture_NoteMatrix(&gteRegs.CP2C.p[0]);
+	}
+#endif
+}
+
+int NativeModelGate_Line(const struct NativeModelGate *g, u32 xy0, u32 z0, u32 xy1, u32 z1, struct NativeModelGateLine *out)
+{
+	int i;
+
+	out->xy[0] = xy0;
+	out->xy[1] = xy1;
+	out->z[0] = z0;
+	out->z[1] = z1;
+	/* The depths of both points first: about half the drops end here. */
+	for (i = 0; i < 2; i++)
+	{
+		const s32 vx = (s16)(out->xy[i] & 0xffffu), vy = (s16)(out->xy[i] >> 16), vz = (s16)(out->z[i] & 0xffffu);
+		const s64 mac3 = (s64)((s64)g->trz << 12) + (g->r31 * vx) + (g->r32 * vy) + (g->r33 * vz);
+		s32 sz = (s32)(mac3 >> 12);
+
+		sz = (sz > 0xffff) ? 0xffff : (sz < 0) ? 0 : sz;
+		if ((s32)g->h >= (sz * 2))
+		{
+			return 0; /* gte_divide's overflow */
+		}
+		out->sz[i] = (u16)sz;
+	}
+	for (i = 0; i < 2; i++)
+	{
+		const s32 vx = (s16)(out->xy[i] & 0xffffu), vy = (s16)(out->xy[i] >> 16), vz = (s16)(out->z[i] & 0xffffu);
+		const s64 mac1 = (s64)((s64)g->trx << 12) + (g->r11 * vx) + (g->r12 * vy) + (g->r13 * vz);
+		const s64 mac2 = (s64)((s64)g->try_ << 12) + (g->r21 * vx) + (g->r22 * vy) + (g->r23 * vz);
+		s32 ir1 = (s32)(mac1 >> 12), ir2 = (s32)(mac2 >> 12);
+		u32 q = gte_divide(g->h, out->sz[i]);
+		s32 sx, sy;
+
+		ir1 = (ir1 > 0x7fff) ? 0x7fff : (ir1 < -0x8000) ? -0x8000 : ir1;
+		ir2 = (ir2 > 0x7fff) ? 0x7fff : (ir2 < -0x8000) ? -0x8000 : ir2;
+		q = (q > 0x1ffffu) ? 0x1ffffu : q;
+		out->q[i] = (s32)q;
+		out->full[i][0] = (s64)g->ofx + ((s64)ir1 * (s64)q);
+		out->full[i][1] = (s64)g->ofy + ((s64)ir2 * (s64)q);
+		sx = (s32)(out->full[i][0] >> 16);
+		sy = (s32)(out->full[i][1] >> 16);
+		sx = (sx > 0x3ff) ? 0x3ff : (sx < -0x400) ? -0x400 : sx;
+		sy = (sy > 0x3ff) ? 0x3ff : (sy < -0x400) ? -0x400 : sy;
+		out->sxy[i] = ((u32)(u16)sy << 16) | (u32)(u16)sx;
+	}
+	return 1;
+}
+
+void NativeModelGate_LineStore(const struct NativeModelGateLine *line)
+{
+#if CTR_NATIVE_GTE_CAPTURE
+	int i;
+
+	for (i = 0; g_dbg_gteCapture && (i < 2); i++)
+	{
+		const s32 sx = (s32)(line->full[i][0] >> 16), sy = (s32)(line->full[i][1] >> 16);
+
+		if ((sx >= -0x400) && (sx <= 0x3ff) && (sy >= -0x400) && (sy <= 0x3ff))
+		{
+			GTECapture_Store((s16)sx, (s16)sy, line->full[i][0], line->full[i][1], line->sz[i], line->q[i], (s16)(line->xy[i] & 0xffffu),
+			                 (s16)(line->xy[i] >> 16), (s16)(line->z[i] & 0xffffu));
+		}
+	}
+#else
+	(void)line;
+#endif
+}
+
 int g_dbg_modelFast = 1;
 
 /* Camera-space x/y clamped to +/-2^30 so they stay s32 (only a vertex absurdly

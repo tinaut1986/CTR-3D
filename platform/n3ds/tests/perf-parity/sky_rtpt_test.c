@@ -105,5 +105,33 @@ int main(int argc, char **argv)
 	}
 	printf("box bounds: trials=%ld\n", n / 4);
 	printf("sky RTPT: trials=%ld flagged(16-18)=%ld realistic-unflagged=%ld mismatches=%ld\n", n, flagged, clean, bad);
+	/* Rain drops: the lean line against RTPT with the second point repeated. */
+	for (i = 0; i < n / 4; i++)
+	{
+		struct NativeModelGate g;
+		struct NativeModelGateLine l;
+		u32 xy[2], z[2];
+		int k, ok, wild = rnd() & 1, over;
+
+		for (k = 0; k < 5; k++) CTC2(wild ? rnd() : (((u32)(u16)pick(14) << 16) | (u16)pick(14)), k);
+		CTC2(wild ? pick(24) : 0, 5); CTC2(wild ? pick(24) : 0, 6); CTC2(wild ? pick(24) : 0, 7);
+		CTC2(256 << 16, 24); CTC2((rnd() & 0xff) << 16, 25); CTC2(rnd() & (wild ? 0xffff : 0x3ff), 26);
+		for (k = 0; k < 2; k++)
+		{
+			xy[k] = ((u32)(u16)pick(wild ? 16 : 12) << 16) | (u16)pick(wild ? 16 : 12);
+			z[k] = (u32)pick(wild ? 16 : 12);
+		}
+		NativeModelGate_Load(&g);
+		ok = NativeModelGate_Line(&g, xy[0], z[0], xy[1], z[1], &l);
+		MTC2(xy[0], 0); MTC2(z[0], 1); MTC2(xy[1], 2); MTC2(z[1], 3); MTC2(xy[1], 4); MTC2(z[1], 5);
+		GTE_operator(0x0280030);
+		over = (CFC2(31) >> 17) & 1;
+		if ((ok == over) || (ok && (((u32)MFC2(12) != l.sxy[0]) || ((u32)MFC2(13) != l.sxy[1]))))
+		{
+			if (bad < 5) printf("line mismatch %ld: ok %d over %d %08x %08x vs %08x %08x\n", i, ok, over, l.sxy[0], l.sxy[1], MFC2(12), MFC2(13));
+			bad++;
+		}
+	}
+	printf("rain lines: trials=%ld\n", n / 4);
 	return bad != 0;
 }
