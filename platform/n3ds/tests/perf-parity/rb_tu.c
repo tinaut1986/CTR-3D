@@ -34,6 +34,7 @@ int NativeModelEmit_Resident(const struct Instance *inst, const struct InstDrawP
 void NativeGpu_MarkUiHudRange(uintptr_t start, uintptr_t end, int group) { (void)start; (void)end; (void)group; }
 int NativeModelEmit_SkipRetailDraw(void) { return emitSkip; }
 int NativeModelEmit_SpecularEnabled(void) { return 1; }
+int NativeUiHud_LeanBuild(void) { return 0; }
 void NativeModelFrame_Sample(const struct Instance *inst, const struct ModelHeader *mh, int lodIndex) { (void)inst; (void)mh; (void)lodIndex; }
 int NativeWide_CullMarginX(int rectW) { (void)rectW; return wideMargin; }
 int NativeWide_MarginClassOn(int bit) { (void)bit; return 1; }

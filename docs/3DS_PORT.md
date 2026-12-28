@@ -562,6 +562,11 @@ OPTIONS > AUTO-HIDE HUD is on and the MAPA tab is up (otherwise the top keeps it
   (at least 24 px). Fruit 0.9 of the common scale; the rank number 0.7 when there is no list. PSX units are
   anamorphic, so the two axes use the display's own ratio (same as the map).
 - The FPS text is no longer part of this: OPTIONS > SHOW FPS draws it on the top screen, top centre.
+- Lean frames (dumpreq `hudlean`, default on): the bottom screen is drawn in full only every
+  `N3DS_BTMCACHE_FULL_VBLANKS`; between those it shows its last picture with the clock on top. While the HUD
+  is on the bottom screen only, `NativeUiHud_PlanFrame` decides before the frame is built, and a lean frame
+  skips the two 3D pieces and the walk of every HUD and map packet but the clock's (the 2D HUD calls still
+  run: they carry game state). Old 2DS, debug build, Crash Cove: 41 -> 47 fps, 24.0 -> 21.2 ms a frame.
 - Not done: the held item is marked (group 6) but was never seen working (no test race picked up a box);
   battle, relic race and time-trial specifics; 2-4 players; the adventure hub's own HUD
   (`UI_RenderFrame.c` second function).

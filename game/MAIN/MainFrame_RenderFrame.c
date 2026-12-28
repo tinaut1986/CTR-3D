@@ -83,6 +83,19 @@ void MainFrame_RenderFrame(struct GameTracker *gGT, struct GamepadSystem *gGamep
 	MAINFRAME_LOG_CHECKPOINT("entry");
 #endif
 
+#if defined(CTR_NATIVE) && CTR_NATIVE_GTE_CAPTURE
+	{
+		/* Before anything of the HUD is built: is this frame's bottom screen a
+		 * full one or its last picture plus the clock (platform/native_gpu.c)? */
+		extern void NativeUiHud_PlanFrame(int raceHud);
+		const struct Driver *hudDriver = gGT->drivers[0];
+
+		NativeUiHud_PlanFrame((gGT->numPlyrCurrGame == 1) && (hudDriver != NULL) && ((gGT->hudFlags & HUD_FLAG_RACE_HUD) != 0) &&
+		                      ((gGT->gameMode1 & (ADVENTURE_ARENA | END_OF_RACE | MAIN_MENU | GAME_CUTSCENE)) == 0) &&
+		                      ((hudDriver->actionsFlagSet & ACTION_RACE_FINISHED) == 0) && (sdata->Loading.stage == LOAD_IDLE));
+	}
+#endif
+
 	MAINFRAME_PERF_BEGIN(NATIVE_PERF_BUCKET_MAINFRAME_SETUP);
 	MAINFRAME_LOG_CHECKPOINT("SETUP");
 	MAINFRAME_PERF_BEGIN(NATIVE_PERF_BUCKET_SETUP_MISC);
@@ -1847,6 +1860,13 @@ void RenderSubmit(struct GameTracker *gGT)
 
 	// Native still renders immediately through PsyCross, so keep the host GPU's
 	// active draw/display envs in step with the retail DB selected this frame.
+#if CTR_NATIVE_GTE_CAPTURE
+	{
+		extern void NativeUiHud_PlanSubmit(void);
+
+		NativeUiHud_PlanSubmit(); // before the first job that can open the GPU frame
+	}
+#endif
 	MAINFRAME_PERF_BEGIN(NATIVE_PERF_BUCKET_SUBMIT_ENVS);
 	PutDrawEnv(&gGT->backBuffer->drawEnv);
 	gGT->frontBuffer = &gGT->db[1 - gGT->swapchainIndex];
@@ -1883,6 +1903,13 @@ void RenderSubmit(struct GameTracker *gGT)
 	if (Platform_SkipDraw())
 	{
 		gGT->frameTimer_notPaused = gGT->frameTimer_VsyncCallback;
+#if CTR_NATIVE_GTE_CAPTURE
+		{
+			extern void NativeUiHud_PlanSkipped(void);
+
+			NativeUiHud_PlanSkipped();
+		}
+#endif
 #if defined(CTR_INTERNAL)
 		NativePerf_EndScope(NATIVE_PERF_BUCKET_RENDER_SUBMIT);
 #endif

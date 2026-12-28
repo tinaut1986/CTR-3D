@@ -712,6 +712,13 @@ int N3DS_BottomPass_Wanted(int mapDrawing);
  */
 #define N3DS_BOTTOM_FULL 1
 #define N3DS_BOTTOM_CACHED 2
+/* allowCache: 0 full, 1 cached when due, or a lean HUD frame: cached whatever the
+ * cadence says (the caller checked N3DS_BottomCacheReady). */
+#define N3DS_BOTTOM_ALLOW_LEAN 2
+int N3DS_BottomCacheReady(void);
+void N3DS_BottomHudSetLive(int live);
+int N3DS_BottomHudLeanOk(void);
+int N3DS_BottomFrameDue(int framesSinceFull);
 int N3DS_BottomPass_Begin(int allowCache, const float *patch);
 void N3DS_BottomMapDraw_Begin(float left, float right, float top, float bottom);
 void N3DS_BottomMapDraw_SetWindow(float left, float right, float top, float bottom);

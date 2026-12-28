@@ -5594,19 +5594,51 @@ static int s_btmEverDrawn = 0;    /* the bottom target holds a frame of ours */
 static int s_btmSinceFull = 1000; /* bottom frames since the last full one */
 static u32 s_btmStats[6];         /* full, cached, then why full: not allowed, no copy, new picture, due: [BTMRATE] log */
 
-/* Will this frame's bottom pass, if it is a cached one, be allowed? Same test as Begin's. */
-static int N3DS_BottomCacheDue(void)
+/* Whether the next bottom frame has to be a full one, `framesSinceFull` bottom frames after the last. */
+int N3DS_BottomFrameDue(int framesSinceFull)
 {
 	const int vb = N3DS_FramePaceFlipVBlanks();
 
-	return ((s_btmSinceFull + 1) * ((vb > 0) ? vb : 1)) < N3DS_BTMCACHE_FULL_VBLANKS;
+	return ((framesSinceFull + 1) * ((vb > 0) ? vb : 1)) >= N3DS_BTMCACHE_FULL_VBLANKS;
+}
+
+/* Will this frame's bottom pass, if it is a cached one, be allowed? Same test as Begin's. */
+static int N3DS_BottomCacheDue(void)
+{
+	return !N3DS_BottomFrameDue(s_btmSinceFull);
+}
+
+/* Lean HUD frames (NativeUiHud_PlanFrame, native_gpu.c): the game decides the
+ * cadence while it builds the frame, so a cached bottom frame costs it no HUD.
+ * Possible once a race HUD has been drawn below through the cache, and only
+ * while nothing else needs it: no copy of it on the top screen, no new UI
+ * picture waiting. s_btmHudLive: the last full pass drew the map and the HUD. */
+static volatile int s_btmHudLive = 0;
+
+void N3DS_BottomHudSetLive(int live)
+{
+	s_btmHudLive = live;
+}
+
+int N3DS_BottomHudLeanOk(void)
+{
+	return g_dbg_btmLowRate && (s_btmCacheState > 0) && s_btmEverDrawn && s_btmHudLive && N3DS_BottomUi_HudBelowWanted() && !N3DS_BottomUi_NeedsPaint();
+}
+
+/* This frame's begin took the copy a cached bottom frame draws back. */
+int N3DS_BottomCacheReady(void)
+{
+	return s_btmCacheCopied;
 }
 
 /* Frame begin, beside the blur copy and before every clear. */
 static void N3DS_BottomCacheCopy(void)
 {
+	extern int NativeUiHud_PlanLive(void);
+	const int plan = NativeUiHud_PlanLive();
+
 	s_btmCacheCopied = 0;
-	if (!g_dbg_btmLowRate || !s_btmEverDrawn || (s_renderTargetBottom == NULL) || !N3DS_BottomCacheDue())
+	if (!g_dbg_btmLowRate || !s_btmEverDrawn || (s_renderTargetBottom == NULL) || ((plan == 0) ? !N3DS_BottomCacheDue() : (plan == 1)))
 	{
 		return;
 	}
@@ -5729,7 +5761,8 @@ int N3DS_BottomPass_Begin(int allowCache, const float *patch)
 	}
 	else
 	{
-		tiled = N3DS_BottomUi_Paint(0);
+		/* A lean frame has no HUD to put over a new picture: it waits for the next full one. */
+		tiled = (allowCache == N3DS_BOTTOM_ALLOW_LEAN) ? NULL : N3DS_BottomUi_Paint(0);
 	}
 	if (s_renderTargetBottom == NULL)
 	{
@@ -5788,7 +5821,7 @@ int N3DS_BottomPass_Begin(int allowCache, const float *patch)
 	/* Low-rate race HUD: the last bottom frame back, unless the picture changed,
 	 * no copy was taken, or a full frame is due (N3DS_BottomCacheDue, the test the
 	 * copy was queued on). */
-	cached = allowCache && g_dbg_btmLowRate && s_btmCacheCopied && (tiled == NULL) && N3DS_BottomCacheDue();
+	cached = (allowCache == N3DS_BOTTOM_ALLOW_LEAN) || (allowCache && g_dbg_btmLowRate && s_btmCacheCopied && (tiled == NULL) && N3DS_BottomCacheDue());
 	s_btmEverDrawn = 1;
 	if (!cached)
 	{
@@ -6811,6 +6844,14 @@ unsigned int N3DS_ReadButtons(void)
 					g_dbg_fbBlurFlip = (word[10] == ' ') ? (atoi(&word[11]) & 3) : 0;
 					snprintf(msg, sizeof(msg), "[CTR-3DS] fbblurflip: %d", g_dbg_fbBlurFlip);
 					N3DS_DebugLog(msg);
+				}
+				else if (strncmp(word, "hudlean", 7) == 0)
+				{
+					/* HUD left out of the frames whose bottom screen is a cached one (default ON). */
+					extern int g_dbg_hudLean;
+
+					g_dbg_hudLean = (word[7] == ' ') ? ((atoi(&word[8]) != 0) ? 1 : 0) : !g_dbg_hudLean;
+					N3DS_DebugLog(g_dbg_hudLean ? "[HUDLEAN] ON (no HUD built or walked for a cached bottom frame)" : "[HUDLEAN] off");
 				}
 				else if (strncmp(word, "btmrate", 7) == 0)
 				{

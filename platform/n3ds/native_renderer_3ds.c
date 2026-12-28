@@ -4100,10 +4100,11 @@ internal void N3DS_BtmHudLayout(int dspW, int dspH, float rect[PKTDEPTH_UI_HUD_G
 	int g;
 	int c;
 
-	/* This frame's box replaces the latched one for every group drawn this frame. */
+	/* This frame's box replaces the latched one for every group drawn this frame
+	 * (on a lean frame only the clock was: anything else in the list is a part). */
 	for (g = 1; g < (int)PKTDEPTH_UI_HUD_GROUPS; g++)
 	{
-		if (s_btmhFHas[g])
+		if (s_btmhFHas[g] && ((NativeUiHud_PlanLive() != 2) || (g == 3 /* N3DS_BTMH_G_CLOCK */)))
 		{
 			memcpy(s_btmhBox[g], s_btmhFBox[g], sizeof(s_btmhBox[g]));
 			s_btmhHasBox[g] = 1;
@@ -4427,6 +4428,8 @@ internal void N3DS_DrawBottomMapPass(void)
 	int active;
 	int passMode = 0;
 	int cachedPass = 0;
+	const int plan = NativeUiHud_PlanLive();
+	const int lean = (plan == 2);
 
 	N3DS_BtmMapCloseRun();
 	N3DS_BtmFpsCloseRun();
@@ -4450,6 +4453,13 @@ internal void N3DS_DrawBottomMapPass(void)
 	 * never paints again. */
 	fpsActive = (s_btmfSegCount > 0) && s_btmfFrameHasBox && g_dbg_btmMap;
 	hudActive = (s_btmhSegCount > 0) && g_dbg_btmMap;
+	if (lean && g_dbg_btmMap)
+	{
+		/* The map and the HUD were left out of this frame on purpose; both are
+		 * in the cached picture. */
+		mapActive = 1;
+		hudActive = 1;
+	}
 	/* The bottom screen belongs to the UI (n3ds_bottomui.c); the minimap and the
 	 * FPS overlay are the MAPA tab's content. A race map existing is reported
 	 * to the UI (it brings MAPA up once per race); they are DRAWN only while
@@ -4459,7 +4469,12 @@ internal void N3DS_DrawBottomMapPass(void)
 	active = (mapActive || fpsActive || hudActive) && N3DS_BottomUi_MapTabActive();
 	/* Cached frames (only in a race with the HUD below: everything but the clock is
 	 * the last frame's) draw nothing but the clock; see N3DS_BottomPass_Begin. */
-	if (N3DS_BottomPass_Wanted(active) && ((passMode = N3DS_BottomPass_Begin(active && mapActive && hudActive, s_btmClockPatch)) != 0))
+	if (lean && active && !N3DS_BottomCacheReady())
+	{
+		/* No copy this frame: leave the bottom screen as it is. */
+	}
+	else if (N3DS_BottomPass_Wanted(active) &&
+	         ((passMode = N3DS_BottomPass_Begin(!(active && mapActive && hudActive) ? 0 : lean ? N3DS_BOTTOM_ALLOW_LEAN : (plan == 0), s_btmClockPatch)) != 0))
 	{
 		cachedPass = (passMode == N3DS_BOTTOM_CACHED);
 		s_btmClockPatch[2] = 0.0f; /* set again below if this frame draws the clock */
@@ -4473,7 +4488,7 @@ internal void N3DS_DrawBottomMapPass(void)
 		int wr = dspW;
 		int wb = dspH;
 
-		if (mapActive)
+		if (mapActive && !lean)
 		{
 			/* Raw window: the frame's own content box, padded so the sheet's
 			 * outline never kisses the panel edge. */
@@ -4773,7 +4788,7 @@ internal void N3DS_DrawBottomMapPass(void)
 		 * group (a finished race, a menu, a pause) and it starts over. */
 		for (g = 1; g < (int)PKTDEPTH_UI_HUD_GROUPS; g++)
 		{
-			s_btmhIdle[g] = seen[g] ? 0 : (s_btmhIdle[g] + 1);
+			s_btmhIdle[g] = seen[g] ? 0 : (s_btmhIdle[g] + (lean ? 0 : 1)); /* a lean frame says nothing about a group */
 			if (s_btmhIdle[g] > 90)
 			{
 				s_btmhHasBox[g] = 0;
@@ -4782,6 +4797,11 @@ internal void N3DS_DrawBottomMapPass(void)
 	}
 	s_btmhSegCount = 0;
 	memset(s_btmhFHas, 0, sizeof(s_btmhFHas));
+	if (!lean)
+	{
+		N3DS_BottomHudSetLive(active && mapActive && hudActive && (passMode != 0));
+	}
+	NativeUiHud_PlanDone();
 }
 
 /* A bin hit capacity mid-frame: spill it as one opaque segment (order-free,
