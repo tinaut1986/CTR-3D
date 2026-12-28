@@ -2260,10 +2260,31 @@ global_variable int s_tagEnvelopeIdx = -1;
 global_variable uintptr_t s_tagEnvelopeLo;
 global_variable uintptr_t s_tagEnvelopeHi;
 
+/*
+ * Every range's two ends, so the flags of one looked-up address can be kept for
+ * the whole stretch around it that no end cuts (NativeGpu_TagWalkNode). A race
+ * walks a few hundred nodes over a couple of dozen ranges, mostly in runs from
+ * the same stretch, and tested every range for each node.
+ */
+#define TAG_MEMO_SLOTS 4
+#define TAG_ENDS_MAX ((7 + HUDSHINE_SPANS_MAX + UIHUD_SPANS_MAX) * 2)
+typedef struct TagMemo
+{
+	uintptr_t lo, hi; /* hi 0 = empty */
+	u8 sky, menubd, glow, uimap, uifps, uipic, hudshine, uihud;
+} TagMemo;
+global_variable TagMemo s_tagMemo[TAG_MEMO_SLOTS];
+global_variable const TagMemo *s_tagMemoLast = s_tagMemo;
+global_variable int s_tagMemoNext;
+global_variable uintptr_t s_tagEnds[TAG_ENDS_MAX];
+global_variable int s_tagEndCount;
+
 internal void NativeGpu_TagEnvelopeAdd(uintptr_t start, uintptr_t end)
 {
 	if (start < end)
 	{
+		s_tagEnds[s_tagEndCount++] = start;
+		s_tagEnds[s_tagEndCount++] = end;
 		if (start < s_tagEnvelopeLo)
 		{
 			s_tagEnvelopeLo = start;
@@ -2282,6 +2303,8 @@ internal void NativeGpu_RebuildTagEnvelope(void)
 
 	s_tagEnvelopeLo = UINTPTR_MAX;
 	s_tagEnvelopeHi = 0;
+	s_tagEndCount = 0;
+	memset(s_tagMemo, 0, sizeof(s_tagMemo));
 	NativeGpu_TagEnvelopeAdd(s_skyRangeStart[idx], s_skyRangeEnd[idx]);
 	NativeGpu_TagEnvelopeAdd(s_starRangeStart[idx], s_starRangeEnd[idx]);
 	NativeGpu_TagEnvelopeAdd(s_menubdRangeStart[idx], s_menubdRangeEnd[idx]);
@@ -2354,20 +2377,70 @@ internal int NativeGpu_InAnyTagRange(uintptr_t addr)
 	        NativeGpu_IsUiMapPacket(addr) || NativeGpu_IsUiFpsPacket(addr) || NativeGpu_IsUiPicPacket(addr) || NativeGpu_IsHudShinePacket(addr) || (NativeGpu_UiHudGroupOf(addr) != 0));
 }
 
+/* Not in the memo: test every range, then remember the stretch. */
+internal __attribute__((noinline)) void NativeGpu_TagLookup(uintptr_t addr)
+{
+	TagMemo *memo = &s_tagMemo[s_tagMemoNext];
+	int i;
+
+	s_tagMemoNext = (s_tagMemoNext + 1) % TAG_MEMO_SLOTS;
+	memo->lo = 0;
+	memo->hi = UINTPTR_MAX;
+	for (i = 0; i < s_tagEndCount; i++)
+	{
+		if (s_tagEnds[i] <= addr)
+		{
+			memo->lo = (s_tagEnds[i] > memo->lo) ? s_tagEnds[i] : memo->lo;
+		}
+		else
+		{
+			memo->hi = (s_tagEnds[i] < memo->hi) ? s_tagEnds[i] : memo->hi;
+		}
+	}
+	memo->sky = (u8)(NativeGpu_IsSkyPacket(addr) || NativeGpu_IsStarPacket(addr));
+	memo->menubd = (u8)(NativeGpu_IsMenuBackdropPacket(addr) != 0);
+	memo->glow = (u8)(NativeGpu_IsGlowPacket(addr) != 0);
+	memo->uimap = (u8)(NativeGpu_IsUiMapPacket(addr) != 0);
+	memo->uifps = (u8)(NativeGpu_IsUiFpsPacket(addr) != 0);
+	memo->uipic = (u8)(NativeGpu_IsUiPicPacket(addr) != 0);
+	memo->hudshine = (u8)(NativeGpu_IsHudShinePacket(addr) != 0);
+	memo->uihud = (u8)NativeGpu_UiHudGroupOf(addr);
+	s_tagMemoLast = memo;
+}
+
 /* The walk's per-node tag flags (s_skyNodeActive and its siblings) for the
  * node at addr. */
 force_inline void NativeGpu_TagWalkNode(uintptr_t addr)
 {
 	if (NativeGpu_InTagEnvelope(addr))
 	{
-		s_skyNodeActive = NativeGpu_IsSkyPacket(addr) || NativeGpu_IsStarPacket(addr);
-		s_menubdNodeActive = NativeGpu_IsMenuBackdropPacket(addr);
-		s_glowNodeActive = NativeGpu_IsGlowPacket(addr);
-		s_uimapNodeActive = NativeGpu_IsUiMapPacket(addr);
-		s_uifpsNodeActive = NativeGpu_IsUiFpsPacket(addr);
-		s_uipicNodeActive = NativeGpu_IsUiPicPacket(addr);
-		s_hudshineNodeActive = NativeGpu_IsHudShinePacket(addr);
-		s_uihudNodeGroup = NativeGpu_UiHudGroupOf(addr);
+		const TagMemo *memo = s_tagMemoLast;
+
+		if ((addr < memo->lo) || (addr >= memo->hi))
+		{
+			int i;
+
+			for (i = 0; (i < TAG_MEMO_SLOTS) && ((addr < s_tagMemo[i].lo) || (addr >= s_tagMemo[i].hi)); i++)
+			{
+			}
+			if (i < TAG_MEMO_SLOTS)
+			{
+				s_tagMemoLast = &s_tagMemo[i];
+			}
+			else
+			{
+				NativeGpu_TagLookup(addr);
+			}
+			memo = s_tagMemoLast;
+		}
+		s_skyNodeActive = memo->sky;
+		s_menubdNodeActive = memo->menubd;
+		s_glowNodeActive = memo->glow;
+		s_uimapNodeActive = memo->uimap;
+		s_uifpsNodeActive = memo->uifps;
+		s_uipicNodeActive = memo->uipic;
+		s_hudshineNodeActive = memo->hudshine;
+		s_uihudNodeGroup = memo->uihud;
 	}
 	else
 	{
