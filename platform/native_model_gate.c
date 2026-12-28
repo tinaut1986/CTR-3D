@@ -177,6 +177,63 @@ u32 NativeModelGate_Rtpt(struct NativeModelGate *g, u32 xy0, u32 z0, u32 xy1, u3
 	return flag;
 }
 
+void NativeModelGate_BoxBounds(s32 x0, s32 x1, s32 y0, s32 y1, s32 z0, s32 z1, struct NativeModelGateBounds *out)
+{
+	const u16 h = (u16)C2_H;
+	const s64 ofx = C2_OFX;
+	const s64 ofy = C2_OFY;
+	/* Per row: translation + the x and y products of the four (x, y) columns,
+	 * and the two z products. */
+	const s64 t1 = (s64)C2_TRX << 12, t2 = (s64)C2_TRY << 12, t3 = (s64)C2_TRZ << 12;
+	const s32 zp1[2] = {C2_R13 * z0, C2_R13 * z1};
+	const s32 zp2[2] = {C2_R23 * z0, C2_R23 * z1};
+	const s32 zp3[2] = {C2_R33 * z0, C2_R33 * z1};
+	const s32 xp1[2] = {C2_R11 * x0, C2_R11 * x1}, yp1[2] = {C2_R12 * y0, C2_R12 * y1};
+	const s32 xp2[2] = {C2_R21 * x0, C2_R21 * x1}, yp2[2] = {C2_R22 * y0, C2_R22 * y1};
+	const s32 xp3[2] = {C2_R31 * x0, C2_R31 * x1}, yp3[2] = {C2_R32 * y0, C2_R32 * y1};
+	s32 minX = 0x7fffffff, maxX = -0x7fffffff, minY = 0x7fffffff, maxY = -0x7fffffff, minZ = 0x7fffffff, maxZ = -0x7fffffff;
+	int c, k;
+
+	for (c = 0; c < 4; c++)
+	{
+		const s64 a1 = t1 + xp1[c & 1] + yp1[c >> 1];
+		const s64 a2 = t2 + xp2[c & 1] + yp2[c >> 1];
+		const s64 a3 = t3 + xp3[c & 1] + yp3[c >> 1];
+
+		for (k = 0; k < 2; k++)
+		{
+			s32 ir1 = (s32)((a1 + zp1[k]) >> 12);
+			s32 ir2 = (s32)((a2 + zp2[k]) >> 12);
+			s32 sz = (s32)((a3 + zp3[k]) >> 12);
+			s32 sx, sy;
+			u32 q;
+
+			ir1 = (ir1 > 0x7fff) ? 0x7fff : (ir1 < -0x8000) ? -0x8000 : ir1;
+			ir2 = (ir2 > 0x7fff) ? 0x7fff : (ir2 < -0x8000) ? -0x8000 : ir2;
+			sz = (sz > 0xffff) ? 0xffff : (sz < 0) ? 0 : sz;
+			q = gte_divide(h, (u16)sz);
+			q = (q > 0x1ffffu) ? 0x1ffffu : q;
+			sx = (s32)((ofx + ((s64)ir1 * (s64)q)) >> 16);
+			sy = (s32)((ofy + ((s64)ir2 * (s64)q)) >> 16);
+			sx = (sx > 0x3ff) ? 0x3ff : (sx < -0x400) ? -0x400 : sx;
+			sy = (sy > 0x3ff) ? 0x3ff : (sy < -0x400) ? -0x400 : sy;
+
+			minX = (sx < minX) ? sx : minX;
+			maxX = (sx > maxX) ? sx : maxX;
+			minY = (sy < minY) ? sy : minY;
+			maxY = (sy > maxY) ? sy : maxY;
+			minZ = (sz < minZ) ? sz : minZ;
+			maxZ = (sz > maxZ) ? sz : maxZ;
+		}
+	}
+	out->minX = minX;
+	out->maxX = maxX;
+	out->minY = minY;
+	out->maxY = maxY;
+	out->minZ = minZ;
+	out->maxZ = maxZ;
+}
+
 u32 NativeModelGate_RtptStore(struct NativeModelGate *g, u32 xy0, u32 z0, u32 xy1, u32 z1, u32 xy2, u32 z2)
 {
 	u32 flag;

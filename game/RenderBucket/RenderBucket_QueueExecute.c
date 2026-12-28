@@ -1228,11 +1228,27 @@ static void RenderBucket_ProjectFrameBounds(struct ModelFrame *frame, struct Mod
 	 * their evictions, per SetStoreSuppressed's contract) so the leak is
 	 * A/B-able against the warp-pad prize burial. Default 1 = store, today's
 	 * behaviour. No nesting concern: the only other suppression bracket wraps
-	 * DrawSky, which never runs inside the queue phase. */
+	 * DrawSky, which never runs inside the queue phase.
+	 *
+	 * Suppressed is the default since the corners go through
+	 * NativeModelGate_BoxBounds: same bounds, no stores, a fraction of the time. */
 	if (g_dbg_bboxDepthStores == 0)
 	{
-		GTECapture_SetStoreSuppressed(1);
-		bboxSuppressed = 1;
+		struct NativeModelGateBounds box;
+
+		gte_SetRotMatrix(projectionMvp);
+		gte_SetTransMatrix(projectionMvp);
+		gte_SetGeomOffset(pb->rect.w >> 1, pb->rect.h >> 1);
+		gte_SetGeomScreen(pb->distanceToScreen_PREV);
+		NativeModelGate_BoxBounds((s16)minXY, (s16)maxXMinY, (s32)minXY >> 16, (s32)maxXMaxY >> 16, (s16)minZ, (s16)maxZ, &box);
+		bounds->minX = box.minX;
+		bounds->maxX = box.maxX;
+		bounds->minY = box.minY;
+		bounds->maxY = box.maxY;
+		bounds->minZ = box.minZ;
+		bounds->maxZ = box.maxZ;
+		*geomScreenHalf = (int)CFC2(26) >> 1;
+		return;
 	}
 #endif
 	gte_SetRotMatrix(projectionMvp);
