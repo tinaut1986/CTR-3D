@@ -14,6 +14,7 @@
 #define SKYMESH_SECTORS 8
 #define SKYMESH_WINDOW  6 /* +0, +1, -1, -2, +2, -3: DrawSky_Full's emission order */
 #define SKYMESH_SCALE   1024.0f
+#define SKYMESH_LAYERS  16 /* distinct ordering table slots (SkyboxFace.D) of one dome */
 global_variable struct
 {
 	const struct Skybox *source;
@@ -44,7 +45,9 @@ internal void SkyMesh_Build(const struct Skybox *sky)
 	u16 *out;
 	u8 *block;
 	u32 bytes, faces = 0, vertBytes;
-	int i, s, w;
+	s16 layers[SKYMESH_LAYERS];
+	int layerCount = 0;
+	int i, k, l, s, w;
 
 	s_skyMesh.source = sky;
 	s_skyMesh.generation = s_mresGeneration;
@@ -62,10 +65,29 @@ internal void SkyMesh_Build(const struct Skybox *sky)
 		{
 			const u32 limit = (u32)sky->numVertex * (u32)sizeof(struct ShortVertex);
 
-			if ((face[i].D != 0) || (face[i].A >= limit) || (face[i].B >= limit) || (face[i].C >= limit) || ((face[i].A % sizeof(struct ShortVertex)) != 0) ||
+			if ((face[i].A >= limit) || (face[i].B >= limit) || (face[i].C >= limit) || ((face[i].A % sizeof(struct ShortVertex)) != 0) ||
 			    ((face[i].B % sizeof(struct ShortVertex)) != 0) || ((face[i].C % sizeof(struct ShortVertex)) != 0))
 			{
+				Platform_LogInstrument("[SKYRES] face %d of sector %d cannot be a mesh: %d %d %d\n", i, s, face[i].A, face[i].B, face[i].C);
 				return;
+			}
+			/* The slots, farthest first: the order the walk meets them. */
+			for (l = 0; (l < layerCount) && (layers[l] > (s16)face[i].D); l++)
+			{
+			}
+			if ((l == layerCount) || (layers[l] != (s16)face[i].D))
+			{
+				if (layerCount == SKYMESH_LAYERS)
+				{
+					Platform_LogInstrument("[SKYRES] too many layers\n");
+					return;
+				}
+				for (k = layerCount; k > l; k--)
+				{
+					layers[k] = layers[k - 1];
+				}
+				layers[l] = (s16)face[i].D;
+				layerCount++;
 			}
 		}
 		faces += (u32)n;
@@ -96,16 +118,23 @@ internal void SkyMesh_Build(const struct Skybox *sky)
 	for (s = 0; s < SKYMESH_SECTORS; s++)
 	{
 		s_skyMesh.indices[s] = out;
-		for (w = SKYMESH_WINDOW - 1; w >= 0; w--)
+		for (l = 0; l < layerCount; l++)
 		{
-			const int sector = (s + window[w]) & (SKYMESH_SECTORS - 1);
-			const struct SkyboxFace *face = sky->ptrFaces[sector];
-
-			for (i = (int)(u16)sky->numFaces[sector] - 1; i >= 0; i--)
+			for (w = SKYMESH_WINDOW - 1; w >= 0; w--)
 			{
-				*out++ = (u16)(face[i].A / sizeof(struct ShortVertex));
-				*out++ = (u16)(face[i].B / sizeof(struct ShortVertex));
-				*out++ = (u16)(face[i].C / sizeof(struct ShortVertex));
+				const int sector = (s + window[w]) & (SKYMESH_SECTORS - 1);
+				const struct SkyboxFace *face = sky->ptrFaces[sector];
+
+				for (i = (int)(u16)sky->numFaces[sector] - 1; i >= 0; i--)
+				{
+					if ((s16)face[i].D != layers[l])
+					{
+						continue;
+					}
+					*out++ = (u16)(face[i].A / sizeof(struct ShortVertex));
+					*out++ = (u16)(face[i].B / sizeof(struct ShortVertex));
+					*out++ = (u16)(face[i].C / sizeof(struct ShortVertex));
+				}
 			}
 		}
 		s_skyMesh.indexCount[s] = (u32)(out - s_skyMesh.indices[s]);
@@ -114,7 +143,7 @@ internal void SkyMesh_Build(const struct Skybox *sky)
 	s_skyMesh.positions = positions;
 	s_skyMesh.consts = consts;
 	s_skyMesh.usable = 1;
-	Platform_LogInstrument("[SKYRES] %d vertices, %lu faces, %lu bytes\n", sky->numVertex, (unsigned long)faces, (unsigned long)bytes);
+	Platform_LogInstrument("[SKYRES] %d vertices, %lu faces, %d layers, %lu bytes\n", sky->numVertex, (unsigned long)faces, layerCount, (unsigned long)bytes);
 }
 
 /*
