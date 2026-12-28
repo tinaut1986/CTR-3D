@@ -418,11 +418,11 @@ u32 GTECapture_ReadEvictCensus(u32 *outSameMtx, u32 *outMaxDz)
 /* dumpreq 'pktaxisfix'. Default ON: OFF is the ice-pond vanish. */
 int g_dbg_pktAxisFix = 1;
 /* dumpreq 'bboxdepth': 1 = queue-phase bbox corner projections store
- * into the capture table (today's behaviour, the known unbracketed regime-axis
- * leak above); 0 = suppress them, stores and evictions both, via the same
- * SetStoreSuppressed contract DrawSky uses. The A/B for the warp-pad prize /
- * mask-hint burial. */
-int g_dbg_bboxDepthStores = 1;
+ * into the capture table (retail's op sequence on the software GTE, the known
+ * unbracketed regime-axis leak above); 0 (default) = the lean box projection
+ * (NativeModelGate_BoxBounds): same bounds, no stores. The A/B for the warp-pad
+ * prize / mask-hint burial, and for the time. */
+int g_dbg_bboxDepthStores = 0;
 
 /* WATCH instrument (dumpreq 'watch <name>', bare 'watch' = off): put a tap
  * on ONE NAMED OBJECT instead of inferring from anonymous primitives -- the

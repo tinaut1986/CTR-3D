@@ -81,6 +81,16 @@ extern int g_dbg_skyFast;
 u32 NativeModelGate_RtptStore(struct NativeModelGate *g, u32 xy0, u32 z0, u32 xy1, u32 z1, u32 xy2, u32 z2);
 #define NATIVE_MODEL_GATE_HAS_RTPT_STORE 1 /* feature test for the host parity harness */
 
+// The screen/depth bounds of an axis-aligned box (QueueDraw's frame bbox, eight
+// RTPT vertices): same SXY and SZ3 as the GTE for each corner, but the matrix
+// products are shared (six per row instead of 24). Reads the control registers,
+// leaves the data registers and the capture table alone.
+struct NativeModelGateBounds
+{
+	s32 minX, maxX, minY, maxY, minZ, maxZ;
+};
+void NativeModelGate_BoxBounds(s32 x0, s32 x1, s32 y0, s32 y1, s32 z0, s32 z1, struct NativeModelGateBounds *out);
+
 // NCLIP's MAC0 on the FIFO: the GTE's own expression, in int (|SX|,|SY| <= 1024).
 static inline s32 NativeModelGate_Nclip(const struct NativeModelGateFifo *f)
 {
