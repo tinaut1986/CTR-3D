@@ -5220,6 +5220,132 @@ internal void ParseProf_FoldWalk(void)
 #define PARSEPROF_TICK() N3DS_GetTickCount()
 #endif
 
+/* dumpreq `linerun`: 0 = every line through the generic walk, as before. */
+int g_dbg_lineRun = 1;
+
+#if defined(CTR_NATIVE) && CTR_NATIVE_GTE_CAPTURE
+/*
+ * LINE_G2 run. Rain (RenderWeather) links its drops one per node, back to back in
+ * one OT slot: about 140 a frame in Tiger Temple, half of the frame's parsed
+ * vertices. Called by the walk after it parsed `packet`: while the next node is
+ * another line with the same command byte, this does what the generic iteration
+ * does for it -- link validation, GTECapture_MarkOTNode, the depth resolve, the
+ * six vertices, the stamp -- without the per-node dispatch, the split test (the
+ * state cannot change between two such nodes) and the vertex shuffling. It stops
+ * before the first node that needs anything else and returns the last one it
+ * took, as NativeDirectEmit_G4Run does. The first node must be outside every tag
+ * range, so the walk's tag flags are zero and stay zero across the run.
+ */
+internal u8 *NativeGpu_LineRun(u8 *packet, u32 *walkIterations)
+{
+	const u32 code = ((const u32 *)packet)[P_LEN] >> 24;
+	float ofsX, ofsY;
+	int ox, oy;
+	u8 *node = packet;
+
+	if (!g_dbg_lineRun || NativeGpu_InAnyTagRange((uintptr_t)packet))
+	{
+		return node;
+	}
+
+	DrawEnvOffset(&ofsX, &ofsY);
+	ox = (int)ofsX;
+	oy = (int)ofsY;
+	while (!isendprim(node) && (*walkIterations < 65536))
+	{
+		u8 *next = nextPrim(node);
+		LINE_G2 *line;
+		VERTTYPE *p0, *p1;
+		u8 *c0, *c1;
+		GrVertex v[4];
+		GrVertex *out;
+		s16 xs[2], ys[2];
+		int k;
+
+		if (!NativeGpu_IsValidOTLink((uintptr_t)next) || (getlen(next) != 4) || ((((const u32 *)next)[P_LEN] >> 24) != code) ||
+		    NativeGpu_InAnyTagRange((uintptr_t)next))
+		{
+			break;
+		}
+		GTECapture_MarkOTNode(next);
+		(*walkIterations)++;
+		node = next;
+
+		line = (LINE_G2 *)node;
+		p0 = &line->x0;
+		p1 = &line->x1;
+		c0 = &line->r0;
+		c1 = &line->r1;
+		LineSwapSourceVerts(&p0, &p1, &c0, &c1);
+		xs[0] = (s16)p0[0];
+		xs[1] = (s16)p1[0];
+		ys[0] = (s16)p0[1];
+		ys[1] = (s16)p1[1];
+
+		/* MakeLineArray, MakeTexcoordLineZero, MakeColourLine. */
+		memset(v, 0, sizeof(v));
+		for (k = 0; k < 4; k++)
+		{
+			const int end = (k == 1) || (k == 2);
+			const u8 *c = end ? c1 : c0;
+
+			v[k].x = (s16)((end ? xs[1] : xs[0]) + ox);
+			v[k].y = (s16)((end ? ys[1] : ys[0]) + oy);
+			v[k].bright = 1;
+			v[k].r = c[0];
+			v[k].g = c[1];
+			v[k].b = c[2];
+			v[k].a = 255;
+		}
+		if ((VERTTYPE)(p1[0] - p0[0]) > abs((s16)(VERTTYPE)(p1[1] - p0[1])))
+		{
+			v[1].x++;
+			v[2].x++;
+			v[2].y++;
+			v[3].y++;
+		}
+		else
+		{
+			v[1].y++;
+			v[2].y++;
+			v[2].x++;
+			v[3].x++;
+		}
+
+		/* The flat stamp of NativeGpu_StampEmitOrdinal: two depths resolved, six
+		 * vertices appended. */
+		{
+			u16 stamp = NativeGpu_NextDepthStamp();
+
+			if (PacketDepth_ResolveXY(xs, ys, 2, &s_pendingDepth, s_pendingDepthPerVert, s_pendingDepthPerVertParallax))
+			{
+				stamp = s_pendingDepth;
+				s_pktDepthFlatFallback++;
+				s_pktDepth2.wldFlat++;
+			}
+			for (k = 0; k < 4; k++)
+			{
+				v[k].emitOrdinal = stamp;
+				v[k].parallaxOrdinal = stamp;
+			}
+		}
+
+		/* TriangulateQuad's order. */
+		out = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
+		out[0] = v[0];
+		out[1] = v[1];
+		out[2] = v[3];
+		out[3] = v[1];
+		out[4] = v[3];
+		out[5] = v[2];
+		s_gpu.vertexIndex += 6;
+		s_gpu.emitOrdinal++;
+		NativeGpu_RecordContentAdvance();
+	}
+	return node;
+}
+#endif
+
 void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 {
 	if (!p)
@@ -5505,6 +5631,12 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 						                 NativeGpu_ReadPacketWordForLog((uintptr_t)basePacket, 1), NativeGpu_ReadPacketWordForLog((uintptr_t)basePacket, 2),
 						                 NativeGpu_ReadPacketWordForLog((uintptr_t)basePacket, 3));
 					}
+#if defined(CTR_NATIVE) && CTR_NATIVE_GTE_CAPTURE && !defined(CTR_NATIVE_OTWALK_PROFILE)
+					else if ((tagLength == 4) && ((((const u32 *)basePacket)[P_LEN] >> 26) == (0x50u >> 2)))
+					{
+						basePacket = NativeGpu_LineRun(basePacket, &otWalkIterations);
+					}
+#endif
 				}
 			}
 			else

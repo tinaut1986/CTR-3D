@@ -7767,7 +7767,58 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 	 * exactly, which matters because this renderer has no depth test enabled
 	 * (matching PC) and relies on draw order alone for correct layering.
 	 */
-	for (i = 0; i < triangles; i++)
+	i = 0;
+#ifdef CTR_INTERNAL
+	if (!s_triDumpFile)
+#endif
+	{
+		/* Blended untextured triangles outside the UI band (rain, shadows): one
+		 * atlas, one state, nothing to resolve -- the loop below with all of that
+		 * folded. It stops at the first UI triangle and the loop takes over. */
+		extern int g_dbg_lineRun;
+
+		if (s_mergeActive && untextured && (s_currentBlendMode != 0) && g_dbg_lineRun)
+		{
+			const s16 whiteU = (s16)(((N3DS_WHITE_CELL_X * N3DS_DECODE_TEXTURE_DIM + (N3DS_DECODE_TEXTURE_DIM / 2)) << 1) + 1);
+			const s16 whiteV = (s16)(2047 - ((N3DS_WHITE_CELL_Y * N3DS_DECODE_TEXTURE_DIM + (N3DS_DECODE_TEXTURE_DIM / 2)) << 1));
+
+			for (; i < triangles; i++)
+			{
+				const GrVertex *src = &s_pendingVertices[startVertex + (i * 3)];
+				N3DS_Vertex *dst;
+				int v;
+
+				if ((src[0].emitOrdinal >= 0xFFC0u) || (src[1].emitOrdinal >= 0xFFC0u) || (src[2].emitOrdinal >= 0xFFC0u))
+				{
+					break;
+				}
+				if ((s_runAtlas != N3DS_WHITE_ATLAS) || ((s_runVertCount + 3) > N3DS_MAX_RUN_VERTICES))
+				{
+					if ((s_runAtlas != N3DS_WHITE_ATLAS) && (s_runVertCount > 0))
+					{
+						s_atlasSwitchFlushes++;
+					}
+					N3DS_MergeCloseBlendRun(N3DS_BLEND_CLOSE_ATLAS);
+					s_runAtlas = N3DS_WHITE_ATLAS;
+				}
+				dst = &s_convertScratch[s_runVertCount];
+				for (v = 0; v < 3; v++)
+				{
+					dst[v].x = (s16)src[v].x;
+					dst[v].y = (s16)src[v].y;
+					dst[v].z = (s16)((int)src[v].emitOrdinal - 32768);
+					dst[v].w = (s16)((int)src[v].parallaxOrdinal - 32768);
+					dst[v].u = whiteU;
+					dst[v].v = whiteV;
+					dst[v].r = src[v].r;
+					dst[v].g = src[v].g;
+					dst[v].b = src[v].b;
+				}
+				s_runVertCount += 3;
+			}
+		}
+	}
+	for (; i < triangles; i++)
 	{
 		const GrVertex *triVerts = &s_pendingVertices[startVertex + (i * 3)];
 		int atlasIdx, cellX = 0, cellY = 0, pixelBaseU = 0, pixelBaseV = 0, originU = 0, originV = 0;

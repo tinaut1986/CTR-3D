@@ -6787,6 +6787,15 @@ unsigned int N3DS_ReadButtons(void)
 					g_dbg_g4Check ^= 1;
 					N3DS_DebugLog(g_dbg_g4Check ? "[CTR-3DS] flag quad check: ON" : "[CTR-3DS] flag quad check: off");
 				}
+				else if (strncmp(word, "linerun", 7) == 0)
+				{
+					/* The walk's LINE_G2 run and the renderer's blended
+					 * untextured loop (NativeGpu_LineRun, native_gpu.c). */
+					extern int g_dbg_lineRun;
+
+					g_dbg_lineRun ^= 1;
+					N3DS_DebugLog(g_dbg_lineRun ? "[CTR-3DS] line runs: ON" : "[CTR-3DS] line runs: off");
+				}
 				else if (strncmp(word, "g4run", 5) == 0)
 				{
 					extern int g_dbg_g4Run;
