@@ -7,6 +7,7 @@
  */
 
 #include "platform/native_model_emit.h"
+#include "platform/native_model_resident.h"
 #include <stdarg.h>
 #include <stdio.h>
 
@@ -148,6 +149,12 @@ struct NativeModelEmitInstance
 	 */
 	s16 alphaScale;
 	s32 fcR, fcG, fcB;
+	/* Resident mesh and this frame's positions (native_model_resident.h), or NULL
+	 * for an instance whose triangles were captured. sideFlip: the instance shows
+	 * the other side of its single-sided faces (instFlags bit 15). */
+	const struct NativeModelResMesh *res;
+	const s16 *resPositions;
+	u8 sideFlip;
 	/* Debug dump only (dumpreq 'mdldump'): the world instance this record came from, for its names. */
 	const struct Instance *dbgWorld;
 };
@@ -540,6 +547,9 @@ int NativeModelEmit_BeginInstance(const struct InstDrawPerPlayer *idpp, const st
 	inst = &dst->insts[dst->instCount];
 	inst->firstTri = dst->triCount;
 	inst->triCount = 0;
+	inst->res = NULL;
+	inst->resPositions = NULL;
+	inst->sideFlip = 0;
 	inst->forceSemiTrans = (u8)(forceSemiTrans ? 1 : 0);
 	inst->ghostComposite = (u8)(ghostComposite ? 1 : 0);
 	inst->fadeR = (u8)(fadeColorWord & 0xff);
@@ -808,6 +818,32 @@ int NativeModelEmit_Triangle(const u32 *packedXY3, const u32 *packedZ3, const in
 	return 1;
 }
 
+/*
+ * The open instance from its resident mesh instead of triangle by triangle.
+ * Returns 1 when the caller is done with the instance. Not for the specular
+ * writers, which light each triangle.
+ */
+int NativeModelEmit_Resident(const struct Instance *worldInst, const struct InstDrawPerPlayer *idpp, int depthFade)
+{
+	struct NativeModelEmitSnapshot *dst = &s_modelEmitBuf[s_modelEmitWriteIdx];
+	struct NativeModelEmitInstance *inst;
+
+	if (s_modelEmitCurInst < 0)
+	{
+		return 0;
+	}
+	inst = &dst->insts[s_modelEmitCurInst];
+	/* The shader's fade is the dpct inside its clamps. */
+	if ((inst->alphaScale < 0) || (inst->alphaScale > 0x1000) || (inst->fcR < 0) || (inst->fcG < 0) || (inst->fcB < 0) || (g_dbg_modelDepthCheck != 0) ||
+	    !NativeModelRes_Get(worldInst, idpp, inst->ghostComposite ? MODELRES_WRITER_GHOST : (depthFade ? MODELRES_WRITER_DEPTH_FADE : MODELRES_WRITER_NORMAL), &inst->res, &inst->resPositions))
+	{
+		inst->res = NULL;
+		return 0;
+	}
+	inst->sideFlip = (u8)((idpp->instFlags >> 15) & 1);
+	return 1;
+}
+
 void NativeModelEmit_EndInstance(void)
 {
 	struct NativeModelEmitSnapshot *dst = &s_modelEmitBuf[s_modelEmitWriteIdx];
@@ -824,7 +860,7 @@ void NativeModelEmit_EndInstance(void)
 	 * is on screen but facing away -- keeping those would put empty draws in
 	 * the frame that no counter would explain.
 	 */
-	if (dst->insts[s_modelEmitCurInst].triCount == 0)
+	if ((dst->insts[s_modelEmitCurInst].triCount == 0) && (dst->insts[s_modelEmitCurInst].res == NULL))
 	{
 		s_modelEmitCurInst = -1;
 		return;
@@ -1084,6 +1120,7 @@ void NativeModelEmit_Clear(void)
 	dst->degraded = 0;
 	dst->valid = 0;
 	s_modelEmitCurInst = -1;
+	NativeModelRes_FrameEdge();
 }
 
 void NativeModelEmit_PublishForWalk(void)
@@ -1319,8 +1356,23 @@ internal void MdlDumpLine(FILE *f, const char *fmt, ...)
 	va_end(args);
 }
 
+/* An instance's fade toward its far colour as the shader's (add rgb, scale):
+ * dpct's col + IR0 * (FC - col), FC being 4 bits finer than a colour. */
+internal void NativeModelDraw_Fade(const struct NativeModelEmitInstance *inst, float fade[4])
+{
+	/* The depth-fade writer runs a different transform (NativeModelEmit_Triangle). */
+	const float t = (g_dbg_modelFade && (!inst->forceSemiTrans || inst->ghostComposite)) ? ((float)inst->alphaScale * (1.0f / 4096.0f)) : 0.0f;
+
+	fade[0] = (float)inst->fcR * t * (1.0f / (16.0f * 255.0f));
+	fade[1] = (float)inst->fcG * t * (1.0f / (16.0f * 255.0f));
+	fade[2] = (float)inst->fcB * t * (1.0f / (16.0f * 255.0f));
+	fade[3] = 1.0f - t;
+}
+
 void NativeModelDraw_IssueForWalk(void)
 {
+	/* The captured triangles carry their fade in their colours. */
+	static const float s_noFade[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 	const struct NativeModelEmitSnapshot *snap = &s_modelEmitBuf[s_modelEmitReadIdx];
 	const int dump = g_dbg_mdlDump;
 	FILE *const dumpFile = dump ? g_dbg_mdlDumpFile : NULL;
@@ -1347,6 +1399,7 @@ void NativeModelDraw_IssueForWalk(void)
 	{
 		g_dbg_mdlDumpFile = NULL;
 	}
+	NativeModelRes_UpdateTextures();
 	N3DS_ModelDraw_Begin();
 
 	/*
@@ -1429,6 +1482,56 @@ void NativeModelDraw_IssueForWalk(void)
 			}
 		}
 
+		if (inst->res != NULL)
+		{
+			const struct NativeModelResMesh *mesh = inst->res;
+			int g;
+
+			/* The ghost's mask, as below: every face flat in the scratch colour. */
+			if ((pass == 1) && inst->ghostComposite)
+			{
+				const float mask[4] = {(float)inst->fadeR * (1.0f / 255.0f), (float)inst->fadeG * (1.0f / 255.0f), (float)inst->fadeB * (1.0f / 255.0f), 0.0f};
+
+				N3DS_ModelDraw_Instance(qx, qy, qw, h, mask);
+				for (g = 0; g < mesh->groupCount; g++)
+				{
+					const struct NativeModelResGroup *grp = &mesh->groups[g];
+
+					if (grp->pass == 1)
+					{
+						N3DS_ModelDraw_Resident(inst->resPositions, mesh->consts, &mesh->indices[grp->firstIndex], (int)grp->indexCount, -1, BM_SUBTRACT,
+						                        grp->cullable ? (inst->sideFlip ? 2 : 1) : 0);
+						drawsIssued++;
+						maskTrisDrawn += grp->indexCount / 3;
+					}
+				}
+			}
+
+			for (g = 0; g < mesh->groupCount; g++)
+			{
+				const struct NativeModelResGroup *grp = &mesh->groups[g];
+
+				if (grp->pass != pass)
+				{
+					continue;
+				}
+				if (!instanceBound)
+				{
+					float fade[4];
+
+					instanceBound = 1;
+					NativeModelDraw_Fade(inst, fade);
+					N3DS_ModelDraw_Instance(qx, qy, qw, h, fade);
+					instDrawn++;
+				}
+				N3DS_ModelDraw_Resident(inst->resPositions, mesh->consts, &mesh->indices[grp->firstIndex], (int)grp->indexCount, grp->unit, grp->blend,
+				                        grp->cullable ? (inst->sideFlip ? 2 : 1) : 0);
+				drawsIssued++;
+				trisDrawn += grp->indexCount / 3;
+			}
+			continue;
+		}
+
 		/*
 		 * GHOST composite, mask half: under every one of its primitives the
 		 * ghost writer draws a flat B-F triangle of the scratch fade colour;
@@ -1453,7 +1556,7 @@ void NativeModelDraw_IssueForWalk(void)
 				if (!instanceBound)
 				{
 					instanceBound = 1;
-					N3DS_ModelDraw_Instance(qx, qy, qw, h);
+					N3DS_ModelDraw_Instance(qx, qy, qw, h, s_noFade);
 					instDrawn++;
 				}
 
@@ -1559,7 +1662,7 @@ void NativeModelDraw_IssueForWalk(void)
 			if (!instanceBound)
 			{
 				instanceBound = 1;
-				N3DS_ModelDraw_Instance(qx, qy, qw, h);
+				N3DS_ModelDraw_Instance(qx, qy, qw, h, s_noFade);
 				instDrawn++;
 			}
 
@@ -1722,6 +1825,14 @@ int NativeModelEmit_BeginInstance(const struct InstDrawPerPlayer *idpp, const st
 
 int NativeModelEmit_SpecularEnabled(void)
 {
+	return 0;
+}
+
+int NativeModelEmit_Resident(const struct Instance *worldInst, const struct InstDrawPerPlayer *idpp, int depthFade)
+{
+	(void)depthFade;
+	(void)worldInst;
+	(void)idpp;
 	return 0;
 }
 

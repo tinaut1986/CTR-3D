@@ -503,6 +503,31 @@ vertex conversion) ~6, track 3-8, game logic ~5, model facing test ~4-5, texture
 bursts), bottom screen ~1 ms. Race start: the eight karts' CPU path (animation decode, facing test, capture,
 draw prep) is ~2000 cycles a triangle.
 
+### Resident models (2026-12-28)
+
+`platform/native_model_resident.c`: each model part is converted once into a mesh in
+linear memory (unique vertices' UV + colour, triangles as indices grouped by GPU
+state) and each animation frame once into its positions, the first time it is drawn;
+the textures live in the models' own atlas (512x512, a second one if needed). A
+drawn instance is then its matrix, its fade and a few indexed draws: no command
+list walk, no vertex decode, no per-triangle test, no texture resolve. Meshes and
+textures are built behind the loading screen (about 30 ms for a race, 75 ms for the
+main menu). Everything is dropped when model data is loaded (`LOAD_RunPtrMap`).
+
+Still on the capture path (`native_model_emit.c`): specular models (trophy, tokens,
+relics), models with animated textures, the start banner, and anything that does not
+fit. The race HUD's models (big position number, fruit) are not captured at all; they
+go out as packets and cost about 2 ms a frame on an Old 2DS.
+
+Measured on an Old 2DS (debug build, Crash Cove, arcade, same race, `dumpreq
+"mdlres 0"` against `1`): race start 25.7 -> 37 fps, work per frame 38.9 -> 27 ms;
+later in the lap 36.5 -> 39.5 fps. Memory: 1 chunk of 256 KiB and one atlas. The
+`[MDLRES]` log line has the counters. The 3D (stereo) replay of these draws has not
+been run on a console yet.
+
+`tests/perf-parity/resident_main.c` (run by `run.sh`) holds the meshes against the
+walk; `CTR_DISC_IMAGE=<ctr-u.bin>` adds every model and frame of the disc.
+
 ## Race HUD on the bottom screen
 
 In a 1P race the HUD is drawn on the bottom screen around the map, and the top screen drops it when

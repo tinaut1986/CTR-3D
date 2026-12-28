@@ -618,14 +618,27 @@ void N3DS_TrackGeom_FlushPatched(void);
  * the same contract N3DS_TrackDraw_End has. Instance may be called many times
  * between one Begin/End pair. */
 void N3DS_ModelDraw_Begin(void);
-void N3DS_ModelDraw_Instance(const float *qx, const float *qy, const float *qw, float h);
+/* fade: the instance's far-colour fade, colour * fade[3] + fade[0..2] (0..1). */
+void N3DS_ModelDraw_Instance(const float *qx, const float *qy, const float *qw, float h, const float *fade);
 /* startVertex is an N3DS_C3DAppendVertices return value; triangleCount spans
  * 3*triangleCount vertices from it. atlasIndex is a decode-cache atlas (the
  * same pool the packet path binds); textured 0 draws vertex-colour only, which
  * is a third of a real frame (measured, design section 7) and not an edge
  * case. */
 void N3DS_ModelDraw_Run(int startVertex, int triangleCount, int atlasIndex, int textured, int blend);
+/* One group of a resident mesh (platform/native_model_resident.c), all in linear
+ * memory: s16 x, y, z, w positions, { s16 u, v; u8 r, g, b, pad } constants and
+ * u16 indices. unit: model atlas unit, -1 = untextured. side: 0 = both sides,
+ * 1 = the side where NCLIP > 0, 2 = the other one. */
+void N3DS_ModelDraw_Resident(const void *positions, const void *consts, const void *indices, int indexCount, int unit, int blend, int side);
 void N3DS_ModelDraw_End(void);
+
+/* The resident models' memory: linear blocks, and atlas units (512x512 RGBA5551,
+ * allocated the first time they are asked for and kept). */
+void *N3DS_ModelRes_Alloc(unsigned bytes);
+void N3DS_ModelRes_Free(void *block);
+int N3DS_ModelAtlas_Ensure(int unit);
+void N3DS_ModelAtlas_UploadRect(int unit, int dstX, int dstY, int wTexels, int hTexels, const void *tiledRGBA5551);
 
 void N3DS_TrackDraw_Begin(const float *qx, const float *qy, const float *qw, float h);
 /* atlasBin: which atlas unit these indices sample. At or past the

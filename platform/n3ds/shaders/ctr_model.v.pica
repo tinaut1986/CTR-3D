@@ -128,6 +128,9 @@
 .alias  pdFar         depthConst.wwww
 
 .fvec tint ; x = depth tint on, y = K, z = 1/(k*(1+pop)): see s_tintVecWorld in n3ds_backend.c; re-uploaded per bracket
+; The instance's fade toward its far colour (RenderBucket_LoadPrimColors' dpct):
+; colour * w + xyz. (0, 0, 0, 1) when there is none; uploaded with every instance.
+.fvec fade
 .constf tintHi(0.24, 0.47, 0.8, 0.16) ; far colour (0, 0, w), near colour (x, y, z + w)
 
 ; Outputs
@@ -244,6 +247,8 @@
 	mov outtc0.zw, zeros
 
 	mul r12.xyz, colorScale, inclr.xyz
+	mul r12.xyz, fade.wwww, r12
+	add r12.xyz, fade.xyz, r12
 	mul r13.xyz, negOne, r12
 	add r13.xyz, r11, r13               ; tint colour - vertex colour
 	mul r13.xyz, tint.xxxx, r13

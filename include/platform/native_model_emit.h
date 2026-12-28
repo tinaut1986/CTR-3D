@@ -116,6 +116,10 @@ int NativeModelEmit_Triangle(const u32 *packedXY3, const u32 *packedZ3, const in
 // lands on an instance boundary.
 int NativeModelEmit_SpecularEnabled(void);
 
+// After BeginInstance: draw the instance from its resident mesh
+// (platform/native_model_resident.h). 1 = done, skip the triangle walk.
+int NativeModelEmit_Resident(const struct Instance *worldInst, const struct InstDrawPerPlayer *idpp, int depthFade);
+
 // Closes the instance opened by BeginInstance. Safe to call after a
 // BeginInstance that returned 0.
 void NativeModelEmit_EndInstance(void);

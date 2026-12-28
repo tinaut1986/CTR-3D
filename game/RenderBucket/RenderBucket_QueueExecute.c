@@ -57,6 +57,7 @@ struct TextureLayout;
 extern int NativeModelEmit_BeginInstance(const struct InstDrawPerPlayer *idpp, const struct PushBuffer *pb, int forceSemiTrans, int specularLit,
                                          const struct Instance *inst, int ghostComposite, u32 fadeColorWord);
 extern int NativeModelEmit_Triangle(const u32 *packedXY3, const u32 *packedZ3, const int *color3, const struct TextureLayout *tex, int blendOverride);
+extern int NativeModelEmit_Resident(const struct Instance *inst, const struct InstDrawPerPlayer *idpp, int depthFade);
 extern void NativeModelEmit_EndInstance(void);
 extern int NativeModelEmit_SkipRetailDraw(void);
 extern int NativeModelEmit_SpecularEnabled(void);
@@ -4849,6 +4850,15 @@ void RenderBucket_DrawFunc_Normal(struct RenderBucketDrawContext *ctx)
 	struct NativeModelGateCamFifo mdlCam;
 	int mdlGated;
 	int mdlFast;
+
+	/* A model the GPU already holds needs no walk at all: its matrix and its
+	 * frame's positions are the whole draw (platform/native_model_resident.h). */
+	if (mdlReplaces && !mdlSpecular && NativeModelEmit_Resident(ctx->inst, ctx->idpp, mdlDepthFade))
+	{
+		NativeModelEmit_EndInstance();
+		RB_PROFLOC(profLocPrev);
+		return;
+	}
 
 	memset(&mdlGate, 0, sizeof(mdlGate));
 	mdlGated = mdlReplaces && NativeModelGate_Begin(&mdlGate);
