@@ -266,6 +266,15 @@ void RenderWeather(struct PushBuffer *pb, struct PrimMem *primMem, struct RainBu
 
 	NativeModelGate_Load(&gate);
 	NativeModelGate_LineBegin();
+
+	/* Each drop's packet carries its depth (native_model_gate.h). The walk meets
+	 * the last drop first and parses it as any other packet, so that one still
+	 * goes to the capture table. */
+	struct NativeModelGateLine lastDrop;
+	int haveDrop = 0;
+	const u32 colorBottom = g_dbg_lineRun ? ((scratch->colorBottom & 0x00ffffffu) | NATIVE_LINE_DEPTH_PAD) : scratch->colorBottom;
+#else
+	const u32 colorBottom = scratch->colorBottom;
 #endif
 	while (particleCount != 0)
 	{
@@ -328,13 +337,22 @@ void RenderWeather(struct PushBuffer *pb, struct PrimMem *primMem, struct RainBu
 				if (RenderWeather_IsVisible(gteFlag, sxy0, sxy1, screenBounds))
 				{
 #ifdef CTR_NATIVE
-					NativeModelGate_LineStore(&drop);
+					if (g_dbg_lineRun)
+					{
+						*prim++ = NATIVE_LINE_DEPTH_SIG | (u32)((drop.sz[0] > drop.sz[1]) ? drop.sz[0] : drop.sz[1]);
+						lastDrop = drop;
+						haveDrop = 1;
+					}
+					else
+					{
+						NativeModelGate_LineStore(&drop);
+					}
 #endif
 					LINE_G2 *line = (LINE_G2 *)prim;
 
 					CtrGpu_WriteColorCode(&line->r0, scratch->colorTop);
 					CtrGpu_WritePackedXY(&line->x0, sxy0);
-					CtrGpu_WriteColorCode(&line->r1, scratch->colorBottom);
+					CtrGpu_WriteColorCode(&line->r1, colorBottom);
 					CtrGpu_WritePackedXY(&line->x1, sxy1);
 					CtrGpu_LinkPacket24(ot, &line->tag, line, 0x04000000);
 					prim = (u32 *)(line + 1);
@@ -346,6 +364,13 @@ void RenderWeather(struct PushBuffer *pb, struct PrimMem *primMem, struct RainBu
 
 		RenderWeather_NextRng(&state0, &state1, &rngXY, &rngZ);
 	}
+
+#ifdef CTR_NATIVE
+	if (haveDrop)
+	{
+		NativeModelGate_LineStore(&lastDrop);
+	}
+#endif
 
 	struct CtrGpuDrawModePacket *drawMode = (struct CtrGpuDrawModePacket *)prim;
 	drawMode->drawMode = fillMode;

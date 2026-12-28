@@ -5,6 +5,7 @@
  */
 
 #include <macros.h>
+#include "platform/native_model_gate.h"
 #include "platform/native_gpu.h"
 
 #include <platform.h>
@@ -5260,7 +5261,7 @@ internal u8 *NativeGpu_LineRun(u8 *packet, u32 *walkIterations)
 		GrVertex v[4];
 		GrVertex *out;
 		s16 xs[2], ys[2];
-		int k;
+		int k, ownDepth;
 
 		if (!NativeGpu_IsValidOTLink((uintptr_t)next) || (getlen(next) != 4) || ((((const u32 *)next)[P_LEN] >> 24) != code) ||
 		    NativeGpu_InAnyTagRange((uintptr_t)next))
@@ -5270,6 +5271,7 @@ internal u8 *NativeGpu_LineRun(u8 *packet, u32 *walkIterations)
 		GTECapture_MarkOTNode(next);
 		(*walkIterations)++;
 		node = next;
+		ownDepth = g_dbg_packetDepth && !GTECapture_LookupSuppressed() && !GTECapture_NodeExempt() && !GTECapture_NodePaintNear();
 
 		line = (LINE_G2 *)node;
 		p0 = &line->x0;
@@ -5317,7 +5319,17 @@ internal u8 *NativeGpu_LineRun(u8 *packet, u32 *walkIterations)
 		{
 			u16 stamp = NativeGpu_NextDepthStamp();
 
-			if (PacketDepth_ResolveXY(xs, ys, 2, &s_pendingDepth, s_pendingDepthPerVert, s_pendingDepthPerVertParallax))
+			if (ownDepth && ((((const u32 *)line)[P_LEN + 2] & 0xff000000u) == NATIVE_LINE_DEPTH_PAD) &&
+			    ((((const u32 *)line)[-1] & 0xffff0000u) == NATIVE_LINE_DEPTH_SIG))
+			{
+				/* The resolver's answer for two hits: the farther point's depth. */
+				stamp = PacketDepth_ClampWorld(0xFFFFu - (((const u32 *)line)[-1] & 0xffffu));
+				s_pktDepthFlatFallback++;
+				s_pktDepth2.wldFlat++;
+				s_pktDepth.real++;
+				s_pktDepth2.wldReal++;
+			}
+			else if (PacketDepth_ResolveXY(xs, ys, 2, &s_pendingDepth, s_pendingDepthPerVert, s_pendingDepthPerVertParallax))
 			{
 				stamp = s_pendingDepth;
 				s_pktDepthFlatFallback++;

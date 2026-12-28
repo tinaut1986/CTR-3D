@@ -108,6 +108,14 @@ void NativeModelGate_LineBegin(void);
 int NativeModelGate_Line(const struct NativeModelGate *g, u32 xy0, u32 z0, u32 xy1, u32 z1, struct NativeModelGateLine *out);
 void NativeModelGate_LineStore(const struct NativeModelGateLine *line);
 
+// A line packet may carry its own depth in the word BEFORE its tag, so it needs no
+// trip through the capture table: this signature over the farther point's SZ3.
+// NativeGpu_LineRun reads it on lines whose r1 word has NATIVE_LINE_DEPTH_PAD in its
+// unused top byte; any other walker just sees an ordinary LINE_G2.
+#define NATIVE_LINE_DEPTH_SIG 0x5D3A0000u
+#define NATIVE_LINE_DEPTH_PAD 0xA7000000u
+extern int g_dbg_lineRun;
+
 // The fast accept test (g_dbg_modelFast, dumpreq `mdlfast`, default on) for a
 // gated instance: the triangle's three vertices in camera space (the gate's
 // MAC sums, no divide, no screen coordinates), rejected when a depth leaves
