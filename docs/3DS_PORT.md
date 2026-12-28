@@ -513,9 +513,10 @@ drawn instance is then its matrix, its fade and a few indexed draws: no command
 list walk, no vertex decode, no per-triangle test, no texture resolve. Meshes and
 textures are built behind the loading screen (about 30 ms for a race, 75 ms for the
 main menu). Everything is dropped when model data is loaded (`LOAD_RunPtrMap`).
+A model whose textures cycle (`mh->animtex`) has one mesh per set of textures; only for chains seen when the level was loaded.
 
 Still on the capture path (`native_model_emit.c`): specular models (trophy, tokens,
-relics), models with animated textures, the start banner, and anything that does not
+relics), the start banner, and anything that does not
 fit. The race HUD's models (big position number, fruit) are not captured at all; they
 go out as packets and cost about 2 ms a frame on an Old 2DS.
 
