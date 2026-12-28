@@ -40,7 +40,7 @@ file(MAKE_DIRECTORY "${CTR_GENERATED_DIR}")
 # configure_file leaves the header alone when its text is unchanged.
 configure_file("${CMAKE_SOURCE_DIR}/platform/n3ds/ctr_version.h.in" "${CTR_GENERATED_DIR}/ctr_version.h" @ONLY)
 message(STATUS "CTR 3D ${CTR_NATIVE_VERSION}")
-set(CTR_NATIVE_AUTHOR "CTR 3D" CACHE STRING "Author shown under the icon in the Homebrew Launcher (SMDH publisher field)")
+set(CTR_NATIVE_AUTHOR "Tinaut1986 (based on zando95 / CTR-tools)" CACHE STRING "Author shown under the icon in the Homebrew Launcher (SMDH publisher field)")
 
 # Host builds target x86-32 with SSE. On the 3DS the devkitPro platform module
 # supplies the ARM11 arch flags (-march=armv6k -mtune=mpcore -mfloat-abi=hard),
