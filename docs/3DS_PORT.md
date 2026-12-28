@@ -541,3 +541,11 @@ OPTIONS > AUTO-HIDE HUD is on and the MAPA tab is up (otherwise the top keeps it
 | `CTR_NATIVE_DIRECT_EMIT` | ON | Direct packet-to-bin emit for all-opaque ordering-table nodes |
 | `CTR_NATIVE_FEEDBACK_BLUR` | ON | Retail's full-screen feedback blur (GPU copy on the 3DS, see "Renderer") |
 | `CTR_NATIVE_AUDIO_DECODE_PROFILE`, `CTR_NATIVE_DISC_IO_PROFILE`, `CTR_NATIVE_OTWALK_PROFILE`, `CTR_NATIVE_PRIMMEM_WATERMARK` | OFF | Counters and log lines for profiling builds |
+
+### Rain
+
+`RenderWeather` projects its drops with `NativeModelGate_Line` (no software GTE; same
+points, checked by `tests/perf-parity`), and each drop's packet carries its depth in the
+word before its tag, so it needs no trip through the capture table. The walk takes them
+in one run (`NativeGpu_LineRun`) and the renderer has a loop of its own for blended
+untextured triangles. dumpreq `linerun` toggles the run, the loop and the carried depth.
