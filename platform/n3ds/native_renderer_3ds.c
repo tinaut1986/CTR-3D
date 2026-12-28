@@ -945,6 +945,29 @@ internal int N3DS_VRAMCellIndex(int x, int y)
  */
 internal void N3DS_GlyphOnVramDirty(int x, int y, int w, int h); /* sharp text, below */
 
+/*
+ * The last fill of each VRAM row (NativeRenderer_ClearVRAM), as long as nothing
+ * else wrote to the row since. Retail clears the display area with two GPU FILL
+ * packets every frame; on screen that is the backdrop quad
+ * (NativeRenderer_Clear), and in the mirror it rewrote ~110k pixels that
+ * already held the colour, since a frame's drawing never lands there. A row
+ * whose record matches is left alone and dirties nothing. Every other writer of
+ * `vram` must call N3DS_FillRowsForget.
+ */
+#define N3DS_FILL_ROW_NONE 0u /* a real record has a width of at least 1 */
+static u32 s_fillRowSpan[VRAM_HEIGHT]; /* x | w << 16 */
+static u16 s_fillRowColour[VRAM_HEIGHT];
+
+internal void N3DS_FillRowsForget(int y, int h)
+{
+	int row;
+
+	for (row = (y < 0) ? 0 : y; (row < (y + h)) && (row < VRAM_HEIGHT); row++)
+	{
+		s_fillRowSpan[row] = N3DS_FILL_ROW_NONE;
+	}
+}
+
 internal void N3DS_DirtyVRAMRect(int x, int y, int w, int h)
 {
 	int x1, y1, cx, cy;
@@ -1078,6 +1101,7 @@ internal void N3DS_RefreshFramebufferMirrorSlot(N3DS_FBStoreSlot *slot)
 		int cellRow, cellCol;
 
 		memset(changedMask, 0, sizeof(changedMask));
+		N3DS_FillRowsForget(y, h);
 
 		for (row = 0; row < h; row++)
 		{
@@ -5432,6 +5456,7 @@ int NativeRenderer_InitialisePSX(void)
 	int i;
 
 	memset(vram, 0, sizeof(vram));
+	N3DS_FillRowsForget(0, VRAM_HEIGHT);
 
 	for (i = 0; i < (N3DS_VRAM_CELL_ROWS * N3DS_VRAM_CELL_COLS); i++)
 	{
@@ -7431,7 +7456,10 @@ void NativeRenderer_Clear(int x, int y, int w, int h, u8 r, u8 g, u8 b)
 void NativeRenderer_ClearVRAM(int x, int y, int w, int h, u8 r, u8 g, u8 b)
 {
 	const u16 colour = NativeRenderer3DS_PackBGR555(r, g, b);
+	const u32 span = (u32)x | ((u32)w << 16);
 	int row;
+	int firstRow = -1;
+	int lastRow = -1;
 
 	/* Called directly from game code (MM_Scrapbook) as well as from ClearImage
 	 * jobs on the worker; the fence no-ops on the worker and when the queue is
@@ -7449,17 +7477,30 @@ void NativeRenderer_ClearVRAM(int x, int y, int w, int h, u8 r, u8 g, u8 b)
 		return;
 	}
 
-	N3DS_DirtyVRAMRect(x, y, w, h);
-
 	for (row = 0; row < h; row++)
 	{
 		u16 *dst = vram + x + ((y + row) * VRAM_WIDTH);
 		int col;
 
+		if ((s_fillRowSpan[y + row] == span) && (s_fillRowColour[y + row] == colour))
+		{
+			continue;
+		}
+		s_fillRowSpan[y + row] = span;
+		s_fillRowColour[y + row] = colour;
+		if (firstRow < 0)
+		{
+			firstRow = row;
+		}
+		lastRow = row;
 		for (col = 0; col < w; col++)
 		{
 			dst[col] = colour;
 		}
+	}
+	if (firstRow >= 0)
+	{
+		N3DS_DirtyVRAMRect(x, y + firstRow, w, (lastRow - firstRow) + 1);
 	}
 }
 
@@ -7488,6 +7529,7 @@ void NativeRenderer_CopyVRAM(u16 *src, int x, int y, int w, int h, int dstX, int
 	dst = vram + dstX + (dstY * VRAM_WIDTH);
 
 	N3DS_DirtyVRAMRect(dstX, dstY, w, h);
+	N3DS_FillRowsForget(dstY, h);
 
 	for (row = 0; row < h; row++)
 	{
@@ -7561,6 +7603,7 @@ int NativeRenderer_RestoreVRAMState(const void *src, int srcSize)
 	}
 
 	memcpy(vram, src, sizeof(vram));
+	N3DS_FillRowsForget(0, VRAM_HEIGHT);
 	return 1;
 }
 
