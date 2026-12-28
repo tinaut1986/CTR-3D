@@ -2078,6 +2078,80 @@ void NativeGpu_MarkUiHudRange(uintptr_t start, uintptr_t end, int group)
 	s_uihudRangeCount[s_skyRangeWriteIdx] = n + 1;
 }
 
+/*
+ * Lean HUD frames. With the race HUD on the bottom screen only, that screen is
+ * redrawn in full a few times a second (N3DS_BTMCACHE_FULL_VBLANKS); on the
+ * frames between it shows its last picture again with the race clock on top.
+ * Everything else the HUD built for such a frame was thrown away at the end of
+ * it, so the choice is made before the frame is built:
+ *   0 not decided here (the bottom pass keeps its own cadence)
+ *   1 a full bottom frame: the whole HUD is built and walked
+ *   2 a lean one: the two 3D pieces are not drawn (RenderBucket_Execute) and the
+ *     walk steps over every other HUD packet but the clock's
+ * s_hudPlanBuild belongs to the frame being built, s_hudPlanLive to the one
+ * being drawn (handed over in RenderSubmit, before its first GPU job).
+ */
+int g_dbg_hudLean = 1; /* dumpreq `hudlean` */
+#define HUDPLAN_CLOCK_GROUP 3
+global_variable int s_hudPlanBuild;
+global_variable int s_hudPlanLive;
+global_variable int s_hudPlanSince = 1000; /* frames built since the last full one */
+
+void NativeUiHud_PlanFrame(int raceHud)
+{
+#if defined(__3DS__)
+	extern int N3DS_BottomHudLeanOk(void);
+	extern int N3DS_BottomFrameDue(int framesSinceFull);
+
+	if (!raceHud || !g_dbg_hudLean || !NativeUiMap_RouteActive() || !N3DS_BottomHudLeanOk())
+	{
+		s_hudPlanBuild = 0;
+		s_hudPlanSince = 1000;
+	}
+	else if (N3DS_BottomFrameDue(s_hudPlanSince))
+	{
+		s_hudPlanBuild = 1;
+		s_hudPlanSince = 0;
+	}
+	else
+	{
+		s_hudPlanBuild = 2;
+		s_hudPlanSince++;
+	}
+#else
+	(void)raceHud;
+#endif
+}
+
+/* The frame being built is a lean one. */
+int NativeUiHud_LeanBuild(void)
+{
+	return s_hudPlanBuild == 2;
+}
+
+void NativeUiHud_PlanSubmit(void)
+{
+	s_hudPlanLive = s_hudPlanBuild;
+}
+
+/* The built frame will not be drawn: a full one still has to come. */
+void NativeUiHud_PlanSkipped(void)
+{
+	s_hudPlanLive = 0;
+	s_hudPlanSince = 1000;
+}
+
+int NativeUiHud_PlanLive(void)
+{
+	return s_hudPlanLive;
+}
+
+/* The bottom pass is over: a frame drawn outside RenderSubmit has no plan. */
+void NativeUiHud_PlanDone(void)
+{
+	s_hudPlanLive = 0;
+}
+
 void NativeGpu_PublishSkyRange(void)
 {
 	s_skyRangeReadIdx = s_skyRangeWriteIdx;
@@ -2234,6 +2308,35 @@ internal int NativeGpu_InTagEnvelope(uintptr_t addr)
 		NativeGpu_RebuildTagEnvelope();
 	}
 	return (addr >= s_tagEnvelopeLo) && (addr < s_tagEnvelopeHi);
+}
+
+/*
+ * Whether the walk may step over this node on a lean HUD frame (see
+ * NativeUiHud_PlanFrame; the tag flags are the node's own): HUD or bottom-map
+ * content other than the clock, and exactly one drawing primitive. Anything
+ * that could carry a draw-mode word is still parsed, so the state the rest of
+ * the walk sees does not change.
+ */
+internal int NativeGpu_LeanSkipsNode(const u8 *packet, u32 tagLength)
+{
+	const u32 code = ((const u32 *)packet + P_LEN)[0] >> 24;
+
+	if ((s_hudPlanLive != 2) || !(((s_uihudNodeGroup != 0) && (s_uihudNodeGroup != HUDPLAN_CLOCK_GROUP)) || (s_uimapNodeActive && !NativeGpu_UiMapRetailTop())))
+	{
+		return 0;
+	}
+	if ((code >= 0x20u) && (code <= 0x3Fu))
+	{
+		const u32 verts = (code & 0x08u) ? 4u : 3u;
+
+		return tagLength == (1u + verts * ((code & 0x04u) ? 2u : 1u) + ((code & 0x10u) ? (verts - 1u) : 0u));
+	}
+	if ((code >= 0x60u) && (code <= 0x7Fu))
+	{
+		return tagLength == (2u + ((code & 0x04u) ? 1u : 0u) + (((code & 0x18u) == 0u) ? 1u : 0u));
+	}
+	/* Single lines; polylines are left to the parser. */
+	return ((code & 0xF8u) == 0x40u) ? (tagLength == 3u) : (((code & 0xF8u) == 0x50u) ? (tagLength == 4u) : 0);
 }
 
 /* Precise form of the envelope test: the envelope is only the hull of every tag
@@ -5430,6 +5533,13 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 					break;
 				}
 
+#if defined(CTR_NATIVE) && CTR_NATIVE_GTE_CAPTURE
+				if (NativeGpu_LeanSkipsNode(basePacket, (u32)tagLength))
+				{
+					// lean HUD frame: the bottom screen shows its last picture
+				}
+				else
+#endif
 #if defined(CTR_NATIVE) && CTR_NATIVE_DIRECT_EMIT
 				// Fast path: an all-opaque-poly node goes packet -> merge bin
 				// directly (3DS; PC builds only count and always parse). A

@@ -6151,6 +6151,12 @@ void RenderBucket_Execute(void *param_1, struct PrimMem *param_2)
 			}
 			if (hudGroup != 0)
 			{
+				extern int NativeUiHud_LeanBuild(void);
+
+				if (NativeUiHud_LeanBuild())
+				{
+					continue; /* the bottom screen shows its last picture of it */
+				}
 				const uintptr_t hudStart = (uintptr_t)param_2->cursor;
 
 				RenderBucket_DispatchDrawFunc(&ctx);

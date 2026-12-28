@@ -31,6 +31,7 @@ int NativeModelEmit_Triangle(const u32 *xy, const u32 *z, const int *c, const st
 void NativeModelEmit_EndInstance(void) { elog(0xE3000000u); }
 int NativeModelEmit_SkipRetailDraw(void) { return emitSkip; }
 int NativeModelEmit_SpecularEnabled(void) { return 1; }
+int NativeUiHud_LeanBuild(void) { return 0; }
 void NativeModelFrame_Sample(const struct Instance *inst, const struct ModelHeader *mh, int lodIndex) { (void)inst; (void)mh; (void)lodIndex; }
 int NativeWide_CullMarginX(int rectW) { (void)rectW; return wideMargin; }
 int NativeWide_MarginClassOn(int bit) { (void)bit; return 1; }
