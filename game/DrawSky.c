@@ -329,6 +329,19 @@ void DrawSky_Full(void *skybox, struct PushBuffer *pb, struct PrimMem *primMem)
 
 		faceIndex = (int)(baseFaceOffset >> 2);
 		countIndex = (int)(baseCountOffset >> 1);
+#if defined(CTR_NATIVE) && CTR_NATIVE_GTE_CAPTURE
+		/* The GPU draws the dome itself (platform/native_model_resident.c); the
+		 * GTE is left with the same control registers. */
+		{
+			extern int NativeSkyMesh_Record(const struct Skybox *sky, int sector);
+
+			if (NativeSkyMesh_Record(sky, faceIndex))
+			{
+				GTECapture_SetStoreSuppressed(0);
+				return;
+			}
+		}
+#endif
 		prim = DrawSky_Piece(sky, &ctx, faceIndex, countIndex, prim);
 
 		baseFaceOffset = (baseFaceOffset + 4) & 0x1c;

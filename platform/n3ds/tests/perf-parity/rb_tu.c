@@ -29,6 +29,9 @@ int NativeModelEmit_Triangle(const u32 *xy, const u32 *z, const int *c, const st
 	return emitClaimMod ? ((h % (u32)emitClaimMod) != 0) : 1;
 }
 void NativeModelEmit_EndInstance(void) { elog(0xE3000000u); }
+/* The capture path is what this test compares; resident_main.c has the other. */
+int NativeModelEmit_Resident(const struct Instance *inst, const struct InstDrawPerPlayer *idpp, int depthFade) { (void)depthFade; (void)inst; (void)idpp; return 0; }
+void NativeGpu_MarkUiHudRange(uintptr_t start, uintptr_t end, int group) { (void)start; (void)end; (void)group; }
 int NativeModelEmit_SkipRetailDraw(void) { return emitSkip; }
 int NativeModelEmit_SpecularEnabled(void) { return 1; }
 void NativeModelFrame_Sample(const struct Instance *inst, const struct ModelHeader *mh, int lodIndex) { (void)inst; (void)mh; (void)lodIndex; }

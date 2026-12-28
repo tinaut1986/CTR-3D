@@ -9,6 +9,14 @@ void LOAD_RunPtrMap(char *origin, int *patchArr, int numPtrs)
 {
 	int *ptrCurrOffset = patchArr;
 
+#if defined(CTR_NATIVE)
+	{
+		// New data where models may have been: the GPU's copies of them are stale.
+		extern void NativeModelRes_Invalidate(void);
+		NativeModelRes_Invalidate();
+	}
+#endif
+
 	for (ptrCurrOffset = &patchArr[0]; ptrCurrOffset < &patchArr[numPtrs]; ptrCurrOffset++)
 	{
 		int offset = (*ptrCurrOffset >> 2) << 2;

@@ -126,6 +126,10 @@
 // Per-frame model triangle capture.
 // After the two above only for readability -- it shares no symbols with them,
 // unlike the track pair below.
+// Resident model meshes: after the renderer and native_gpu.c (texture decode),
+// before the capture that hands instances to it.
+#include "platform/native_model_resident.c"
+#include "platform/native_sky_mesh.c"
 #include "platform/native_model_emit.c"
 #include "platform/native_track_mesh.c"
 // Per-frame camera/visibility snapshot recorder -- after

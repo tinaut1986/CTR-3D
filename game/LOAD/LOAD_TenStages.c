@@ -859,6 +859,12 @@ int LOAD_TenStages(struct GameTracker *gGT, int loadingStage, struct BigHeader *
 			extern void NativeModelTexWarm_OnLevelLoad(struct GameTracker *gGT, struct Level *level);
 			NativeModelTexWarm_OnLevelLoad(gGT, gGT->level1);
 		}
+		// The models' resident meshes and textures, for the same reason
+		// (platform/native_model_resident.c).
+		{
+			extern void NativeModelRes_OnLevelLoad(struct GameTracker *gGT, struct Level *level);
+			NativeModelRes_OnLevelLoad(gGT, gGT->level1);
+		}
 #if defined(CTR_NATIVE_TRACK_RENDERER) && CTR_NATIVE_TRACK_RENDERER
 		// Build the resident track mesh and its texture atlas now, behind the
 		// loading screen. Otherwise the first rendered frame of the level builds

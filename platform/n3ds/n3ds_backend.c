@@ -1535,6 +1535,19 @@ static int s_modelBoundAtlas = -1;
  * s_trackDepthWriteState: -1 = not asserted in this bracket. */
 static int s_modelDepthWriteState = -1;
 static int s_modelDrawActive = 0;
+static int s_modelULocFade = -1;
+/* Resident meshes (N3DS_ModelDraw_Resident): which vertex layout and cull side the
+ * bracket has set, and the last buffers bound. */
+static int s_modelResLayout = 0;
+static int s_modelResSide = 0;
+static const void *s_modelResPositions = NULL;
+static const void *s_modelResConsts = NULL;
+#define N3DS_MODEL_ATLAS_UNITS 2
+#define N3DS_MODEL_ATLAS_DIM   512
+static C3D_Tex s_modelAtlas[N3DS_MODEL_ATLAS_UNITS];
+static signed char s_modelAtlasState[N3DS_MODEL_ATLAS_UNITS]; /* 0 = not asked for, 1 = there, -1 = no memory */
+/* s_modelBoundAtlas of a model atlas unit; decode-cache atlases are 0 and up. */
+#define N3DS_MODEL_ATLAS_BOUND(unit) (-2 - (unit))
 #endif
 
 #ifdef CTR_NATIVE_TRACK_RENDERER
@@ -1753,6 +1766,7 @@ enum
 	N3DS_STEREO_OP_MODEL_BEGIN,
 	N3DS_STEREO_OP_MODEL_INSTANCE,
 	N3DS_STEREO_OP_MODEL_RUN,
+	N3DS_STEREO_OP_MODEL_RESIDENT,
 	N3DS_STEREO_OP_MODEL_END
 };
 
@@ -1769,6 +1783,7 @@ typedef struct N3DS_StereoOp
 		struct
 		{
 			float qx[4], qy[4], qw[4], h;
+			float fade[4]; /* MODEL_INSTANCE */
 		} mtx; /* TRACK_BEGIN, MODEL_INSTANCE */
 		struct
 		{
@@ -1780,6 +1795,13 @@ typedef struct N3DS_StereoOp
 		{
 			s32 startVertex, triCount, atlas, textured, blend;
 		} mrun; /* MODEL_RUN */
+		struct
+		{
+			const void *positions, *consts, *indices;
+			s32 indexCount;
+			s8 unit;
+			u8 blend, side;
+		} mres; /* MODEL_RESIDENT */
 	} u;
 } N3DS_StereoOp;
 
@@ -2881,6 +2903,7 @@ int N3DS_C3DInit(void)
 	s_modelULocH = shaderInstanceGetUniformLocation(s_modelShaderProgram.vertexShader, "hParam");
 	s_modelULocStereo = shaderInstanceGetUniformLocation(s_modelShaderProgram.vertexShader, "stereo");
 	s_modelULocTint = shaderInstanceGetUniformLocation(s_modelShaderProgram.vertexShader, "tint");
+	s_modelULocFade = shaderInstanceGetUniformLocation(s_modelShaderProgram.vertexShader, "fade");
 #endif /* CTR_NATIVE_MODEL_RENDERER */
 
 	return 1;
@@ -5154,10 +5177,12 @@ void N3DS_ModelDraw_Begin(void)
 	s_modelTexturedState = -1;
 	s_modelBoundAtlas = -1;
 	s_modelDepthWriteState = -1;
+	s_modelResLayout = 0;
+	s_modelResSide = 0;
 	s_modelDrawActive = 1;
 }
 
-void N3DS_ModelDraw_Instance(const float *qx, const float *qy, const float *qw, float h)
+void N3DS_ModelDraw_Instance(const float *qx, const float *qy, const float *qw, float h, const float *fade)
 {
 	{
 		N3DS_StereoOp *op = N3DS_StereoRecord(N3DS_STEREO_OP_MODEL_INSTANCE);
@@ -5168,6 +5193,7 @@ void N3DS_ModelDraw_Instance(const float *qx, const float *qy, const float *qw, 
 			memcpy(op->u.mtx.qy, qy, sizeof(op->u.mtx.qy));
 			memcpy(op->u.mtx.qw, qw, sizeof(op->u.mtx.qw));
 			op->u.mtx.h = h;
+			memcpy(op->u.mtx.fade, fade, sizeof(op->u.mtx.fade));
 		}
 	}
 
@@ -5186,6 +5212,7 @@ void N3DS_ModelDraw_Instance(const float *qx, const float *qy, const float *qw, 
 	/* .y/.z/.w unused (was the instance depth-bias lever, removed); written
 	 * every draw to avoid the stale-register issue noted above. */
 	C3D_FVUnifSet(GPU_VERTEX_SHADER, s_modelULocH, h, 0.0f, 0.0f, 0.0f);
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, s_modelULocFade, fade[0], fade[1], fade[2], fade[3]);
 }
 
 /*
@@ -5224,6 +5251,157 @@ static void N3DS_ModelDraw_SetTextured(int textured)
 	s_modelTexturedState = textured;
 }
 
+/* Depth writes and blending of one draw. A blended run is the PASS2 half of a
+ * semi-transparent face and must not WRITE depth -- its PASS1 half already wrote it
+ * in pass 0, and writing again would make two overlapping translucent surfaces
+ * occlude rather than composite. The caller issues every opaque draw before any
+ * blended one, so the depth pair changes at most twice per frame; memoized anyway. */
+static void N3DS_ModelDraw_SetBlend(int blend)
+{
+	const int wantDepthWrite = (blend == 0) ? 1 : 0;
+
+	if (s_modelDepthWriteState != wantDepthWrite)
+	{
+		s_modelDepthWriteState = wantDepthWrite;
+		C3D_DepthTest(true, GPU_LEQUAL, wantDepthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
+	}
+
+	N3DS_C3DSetBlendMode(blend);
+}
+
+static void N3DS_ModelDraw_SetSide(int side)
+{
+	if (s_modelResSide != side)
+	{
+		s_modelResSide = side;
+		/* NCLIP > 0 is clockwise on the screen. */
+		C3D_CullFace((side == 0) ? GPU_CULL_NONE : (side == 1) ? GPU_CULL_FRONT_CCW : GPU_CULL_BACK_CCW);
+	}
+}
+
+/* The captured triangles' layout and buffer (N3DS_BindPacketDrawState's), or a
+ * resident mesh's two streams. */
+static void N3DS_ModelDraw_BindStreams(const void *positions, const void *consts)
+{
+	const int layout = (positions != NULL) ? 1 : 0;
+	C3D_BufInfo *bufInfo;
+
+	if (s_modelResLayout != layout)
+	{
+		C3D_AttrInfo *attrInfo = C3D_GetAttrInfo();
+
+		AttrInfo_Init(attrInfo);
+		AttrInfo_AddLoader(attrInfo, 0, GPU_SHORT, 4);
+		AttrInfo_AddLoader(attrInfo, 1, GPU_SHORT, 2);
+		/* The resident colour is fetched with its pad byte, so that stream is 8
+		 * bytes of attributes in an 8-byte stride. */
+		AttrInfo_AddLoader(attrInfo, 2, GPU_UNSIGNED_BYTE, layout ? 4 : 3);
+	}
+	else if (!layout || ((positions == s_modelResPositions) && (consts == s_modelResConsts)))
+	{
+		return;
+	}
+	s_modelResLayout = layout;
+	s_modelResPositions = positions;
+	s_modelResConsts = consts;
+
+	bufInfo = C3D_GetBufInfo();
+	BufInfo_Init(bufInfo);
+	if (layout)
+	{
+		BufInfo_Add(bufInfo, positions, 8, 1, 0x0);
+		BufInfo_Add(bufInfo, consts, 8, 2, 0x21);
+	}
+	else
+	{
+		BufInfo_Add(bufInfo, s_vertexBufferMem, sizeof(N3DS_Vertex), 3, 0x210);
+	}
+}
+
+void N3DS_ModelDraw_Resident(const void *positions, const void *consts, const void *indices, int indexCount, int unit, int blend, int side)
+{
+	{
+		N3DS_StereoOp *op = N3DS_StereoRecord(N3DS_STEREO_OP_MODEL_RESIDENT);
+
+		if (op != NULL)
+		{
+			op->u.mres.positions = positions;
+			op->u.mres.consts = consts;
+			op->u.mres.indices = indices;
+			op->u.mres.indexCount = indexCount;
+			op->u.mres.unit = (s8)unit;
+			op->u.mres.blend = (u8)blend;
+			op->u.mres.side = (u8)side;
+		}
+	}
+
+	if (!s_modelDrawActive || !s_frameOpen || (indexCount <= 0))
+	{
+		return;
+	}
+
+	N3DS_ModelDraw_SetBlend(blend);
+	N3DS_ModelDraw_SetSide(side);
+	N3DS_ModelDraw_BindStreams(positions, consts);
+	if ((unit >= 0) && (unit < N3DS_MODEL_ATLAS_UNITS) && (s_modelAtlasState[unit] > 0))
+	{
+		if (s_modelBoundAtlas != N3DS_MODEL_ATLAS_BOUND(unit))
+		{
+			C3D_TexBind(0, &s_modelAtlas[unit]);
+			s_modelBoundAtlas = N3DS_MODEL_ATLAS_BOUND(unit);
+		}
+		N3DS_ModelDraw_SetTextured(1);
+	}
+	else
+	{
+		N3DS_ModelDraw_SetTextured(0);
+	}
+	C3D_DrawElements(GPU_TRIANGLES, indexCount, C3D_UNSIGNED_SHORT, indices);
+}
+
+void *N3DS_ModelRes_Alloc(unsigned bytes)
+{
+	return linearAlloc(bytes);
+}
+
+void N3DS_ModelRes_Free(void *block)
+{
+	linearFree(block);
+}
+
+int N3DS_ModelAtlas_Ensure(int unit)
+{
+	if ((unit < 0) || (unit >= N3DS_MODEL_ATLAS_UNITS))
+	{
+		return 0;
+	}
+	if (s_modelAtlasState[unit] == 0)
+	{
+		if (C3D_TexInit(&s_modelAtlas[unit], N3DS_MODEL_ATLAS_DIM, N3DS_MODEL_ATLAS_DIM, GPU_RGBA5551))
+		{
+			C3D_TexSetFilter(&s_modelAtlas[unit], GPU_NEAREST, GPU_NEAREST);
+			C3D_TexSetWrap(&s_modelAtlas[unit], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+			s_modelAtlasState[unit] = 1;
+		}
+		else
+		{
+			s_modelAtlasState[unit] = -1;
+		}
+		N3DS_MemLog((s_modelAtlasState[unit] > 0) ? "modelatlas" : "modelatlas FAILED");
+	}
+	return s_modelAtlasState[unit] > 0;
+}
+
+void N3DS_ModelAtlas_UploadRect(int unit, int dstX, int dstY, int wTexels, int hTexels, const void *tiledRGBA5551)
+{
+	if ((unit < 0) || (unit >= N3DS_MODEL_ATLAS_UNITS) || (s_modelAtlasState[unit] <= 0) || (((dstX | dstY | wTexels | hTexels) & 7) != 0) ||
+	    ((dstX + wTexels) > N3DS_MODEL_ATLAS_DIM) || ((dstY + hTexels) > N3DS_MODEL_ATLAS_DIM))
+	{
+		return;
+	}
+	N3DS_C3DUploadTileBlock(&s_modelAtlas[unit], N3DS_MODEL_ATLAS_DIM / 8, dstX / 8, dstY / 8, wTexels / 8, hTexels / 8, tiledRGBA5551);
+}
+
 void N3DS_ModelDraw_Run(int startVertex, int triangleCount, int atlasIndex, int textured, int blend)
 {
 	{
@@ -5244,29 +5422,10 @@ void N3DS_ModelDraw_Run(int startVertex, int triangleCount, int atlasIndex, int 
 		return;
 	}
 
-	/*
-	 * Semi-transparency. blend is a BlendMode:
-	 * 0 = opaque, 1..4 the PSX modes. A blended run is the PASS2 half of a
-	 * semi-transparent face and must not WRITE depth -- its PASS1 half already
-	 * wrote it in pass 0, and letting the blended half write again would make two
-	 * overlapping translucent surfaces occlude rather than composite.
-	 *
-	 * The caller issues every opaque run before any blended one, so this pair of
-	 * state changes happens at most twice per frame. Memoized regardless, because
-	 * "at most twice" is a property of the caller and a future interleaving one
-	 * would otherwise pay a GPU state change per run without anyone noticing.
-	 */
-	{
-		const int wantDepthWrite = (blend == 0) ? 1 : 0;
-
-		if (s_modelDepthWriteState != wantDepthWrite)
-		{
-			s_modelDepthWriteState = wantDepthWrite;
-			C3D_DepthTest(true, GPU_LEQUAL, wantDepthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
-		}
-
-		N3DS_C3DSetBlendMode(blend);
-	}
+	/* blend is a BlendMode: 0 = opaque, 1..4 the PSX modes. */
+	N3DS_ModelDraw_SetBlend(blend);
+	N3DS_ModelDraw_SetSide(0);
+	N3DS_ModelDraw_BindStreams(NULL, NULL);
 
 	if (textured && (atlasIndex >= 0) && (atlasIndex < s_atlasCount))
 	{
@@ -5299,6 +5458,9 @@ void N3DS_ModelDraw_End(void)
 {
 	N3DS_StereoRecord(N3DS_STEREO_OP_MODEL_END);
 
+	N3DS_ModelDraw_SetSide(0);
+	s_modelResLayout = 0;
+
 	/* Restores program, attribute layout, buffer binding and the modulate
 	 * combiner -- the full set this bracket touched. Unconditional for the
 	 * same reason N3DS_TrackDraw_End is: cheap, idempotent, and it cannot
@@ -5321,12 +5483,24 @@ void N3DS_ModelDraw_End(void)
 	s_modelDepthWriteState = -1;
 }
 #else
+void N3DS_ModelDraw_Resident(const void *positions, const void *consts, const void *indices, int indexCount, int unit, int blend, int side)
+{
+	(void)positions;
+	(void)consts;
+	(void)indices;
+	(void)indexCount;
+	(void)unit;
+	(void)blend;
+	(void)side;
+}
+
 void N3DS_ModelDraw_Begin(void)
 {
 }
 
-void N3DS_ModelDraw_Instance(const float *qx, const float *qy, const float *qw, float h)
+void N3DS_ModelDraw_Instance(const float *qx, const float *qy, const float *qw, float h, const float *fade)
 {
+	(void)fade;
 	(void)qx;
 	(void)qy;
 	(void)qw;
@@ -5907,12 +6081,18 @@ void N3DS_StereoRenderRightEye(void)
 		}
 		case N3DS_STEREO_OP_MODEL_INSTANCE:
 		{
-			N3DS_ModelDraw_Instance(op->u.mtx.qx, op->u.mtx.qy, op->u.mtx.qw, op->u.mtx.h);
+			N3DS_ModelDraw_Instance(op->u.mtx.qx, op->u.mtx.qy, op->u.mtx.qw, op->u.mtx.h, op->u.mtx.fade);
 			break;
 		}
 		case N3DS_STEREO_OP_MODEL_RUN:
 		{
 			N3DS_ModelDraw_Run(op->u.mrun.startVertex, op->u.mrun.triCount, op->u.mrun.atlas, op->u.mrun.textured, op->u.mrun.blend);
+			break;
+		}
+		case N3DS_STEREO_OP_MODEL_RESIDENT:
+		{
+			N3DS_ModelDraw_Resident(op->u.mres.positions, op->u.mres.consts, op->u.mres.indices, op->u.mres.indexCount, op->u.mres.unit, op->u.mres.blend,
+			                        op->u.mres.side);
 			break;
 		}
 		case N3DS_STEREO_OP_MODEL_END:
@@ -6446,6 +6626,21 @@ unsigned int N3DS_ReadButtons(void)
 					extern int N3DS_SamplerToggle(void);
 
 					N3DS_DebugLog(N3DS_SamplerToggle() ? "[CTR-3DS] sampler: ON ([SAMPLE] every [PERF] window)" : "[CTR-3DS] sampler: OFF");
+				}
+				else if (strncmp(word, "skyres", 6) == 0)
+				{
+					extern int g_dbg_skyResident;
+
+					g_dbg_skyResident = (word[6] == ' ') ? (atoi(&word[7]) != 0) : !g_dbg_skyResident;
+					N3DS_DebugLog(g_dbg_skyResident ? "[CTR-3DS] skyres: ON (sky dome drawn from a resident mesh)" : "[CTR-3DS] skyres: OFF (packets)");
+				}
+				else if (strncmp(word, "mdlres", 6) == 0)
+				{
+					extern int g_dbg_modelResident;
+
+					/* Bare token toggles; 'mdlres N' sets 0/1. */
+					g_dbg_modelResident = (word[6] == ' ') ? (atoi(&word[7]) != 0) : !g_dbg_modelResident;
+					N3DS_DebugLog(g_dbg_modelResident ? "[CTR-3DS] mdlres: ON (models drawn from resident meshes)" : "[CTR-3DS] mdlres: OFF (captured every frame)");
 				}
 				else if (strcmp(word, "mdlfast") == 0)
 				{

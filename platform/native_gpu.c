@@ -2103,6 +2103,11 @@ void NativeGpu_ClearSkyRange(void)
 	s_uipicRangeEnd[s_skyRangeWriteIdx] = 0;
 	s_hudshineRangeCount[s_skyRangeWriteIdx] = 0;
 	s_uihudRangeCount[s_skyRangeWriteIdx] = 0;
+	{
+		extern void NativeSkyMesh_ClearFrame(int writeIdx);
+
+		NativeSkyMesh_ClearFrame(s_skyRangeWriteIdx);
+	}
 }
 
 internal int NativeGpu_IsSkyPacket(uintptr_t addr)
