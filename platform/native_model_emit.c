@@ -8,6 +8,7 @@
 
 #include "platform/native_model_emit.h"
 #include "platform/native_model_resident.h"
+#include "platform/native_model_split.h"
 #include <stdarg.h>
 #include <stdio.h>
 
@@ -21,6 +22,9 @@
 #endif
 
 int g_dbg_modelRender = CTR_NATIVE_RENDERER_DEFAULT_ON;
+
+/* dumpreq `mdlsplit`: karts in water and on ice from their resident meshes. */
+int g_dbg_modelSplit = 1;
 
 /* Route HUD-model instances (UI pushbuffer) down the retail packet path so the
  * UI-band rules see them -- full argument on the test in
@@ -155,6 +159,8 @@ struct NativeModelEmitInstance
 	const struct NativeModelResMesh *res;
 	const s16 *resPositions;
 	u8 sideFlip;
+	/* An instance cut at a height (resident only). */
+	struct NativeModelSplit split;
 	/* Debug dump only (dumpreq 'mdldump'): the world instance this record came from, for its names. */
 	const struct Instance *dbgWorld;
 };
@@ -167,6 +173,7 @@ struct NativeModelEmitSnapshot
 
 	u32 triCount;
 	u32 instCount;
+	u32 splitCount; /* how many of them are cut at a height */
 
 	/* Textured subset of triCount. Per-frame rather than accumulated straight
 	 * into the window, so a toggle flipped off mid-frame cannot leave the
@@ -550,6 +557,7 @@ int NativeModelEmit_BeginInstance(const struct InstDrawPerPlayer *idpp, const st
 	inst->res = NULL;
 	inst->resPositions = NULL;
 	inst->sideFlip = 0;
+	inst->split.mode = NATIVE_MODEL_SPLIT_NONE;
 	inst->forceSemiTrans = (u8)(forceSemiTrans ? 1 : 0);
 	inst->ghostComposite = (u8)(ghostComposite ? 1 : 0);
 	inst->fadeR = (u8)(fadeColorWord & 0xff);
@@ -844,6 +852,32 @@ int NativeModelEmit_Resident(const struct Instance *worldInst, const struct Inst
 	return 1;
 }
 
+int NativeModelEmit_ResidentSplit(const struct Instance *worldInst, const struct InstDrawPerPlayer *idpp, int mode, int preTransform, int shade)
+{
+	struct NativeModelEmitSnapshot *dst = &s_modelEmitBuf[s_modelEmitWriteIdx];
+	struct NativeModelSplit *split;
+	int r, c;
+
+	if (!g_dbg_modelSplit || !NativeModelEmit_Resident(worldInst, idpp, 0))
+	{
+		return 0;
+	}
+	split = &dst->insts[s_modelEmitCurInst].split;
+	split->mode = (u8)mode;
+	split->shade = (u8)shade;
+	split->pre = (u8)(preTransform != 0);
+	split->line = (s16)idpp->splitLine;
+	for (r = 0; r < 3; r++)
+	{
+		for (c = 0; c < 3; c++)
+		{
+			split->preRot[r][c] = idpp->m3x3.m[r][c];
+		}
+	}
+	dst->splitCount++;
+	return 1;
+}
+
 void NativeModelEmit_EndInstance(void)
 {
 	struct NativeModelEmitSnapshot *dst = &s_modelEmitBuf[s_modelEmitWriteIdx];
@@ -1114,6 +1148,7 @@ void NativeModelEmit_Clear(void)
 
 	dst->triCount = 0;
 	dst->instCount = 0;
+	dst->splitCount = 0;
 	dst->texTris = 0;
 	dst->droppedTris = 0;
 	dst->droppedInstances = 0;
@@ -1369,6 +1404,77 @@ internal void NativeModelDraw_Fade(const struct NativeModelEmitInstance *inst, f
 	fade[3] = 1.0f - t;
 }
 
+/*
+ * The instances cut at a height, in the slot their packets had: after the track,
+ * before the merge flush, so the splashes and shadows the flush blends still land
+ * over them. Resident draws only: they append nothing to the frame's vertex buffer,
+ * which the flush's bins already point into.
+ */
+void NativeModelDraw_IssueSplitForWalk(void)
+{
+	const struct NativeModelEmitSnapshot *snap = &s_modelEmitBuf[s_modelEmitReadIdx];
+	u32 i;
+	int pass, part, g;
+
+	if ((g_dbg_modelRender == 0) || (snap->valid == 0) || (snap->degraded != 0) || (snap->splitCount == 0))
+	{
+		return;
+	}
+	NativeModelRes_UpdateTextures();
+	N3DS_ModelDraw_Begin();
+	for (pass = 0; pass < 2; pass++)
+	{
+		for (i = 0; i < snap->instCount; i++)
+		{
+			const struct NativeModelEmitInstance *inst = &snap->insts[i];
+			const struct NativeModelResMesh *mesh = inst->res;
+
+			if ((inst->split.mode == NATIVE_MODEL_SPLIT_NONE) || (mesh == NULL))
+			{
+				continue;
+			}
+			for (part = 0; part < 2; part++)
+			{
+				/* The mirror turns the faces round. */
+				const int flip = inst->sideFlip ^ ((part == 1) && (inst->split.mode == NATIVE_MODEL_SPLIT_REFLECT));
+				float qx[4], qy[4], qw[4], plane[4], h;
+				int bound = 0;
+
+				for (g = 0; g < mesh->groupCount; g++)
+				{
+					const struct NativeModelResGroup *grp = &mesh->groups[g];
+
+					if (grp->pass != pass)
+					{
+						continue;
+					}
+					if (!bound)
+					{
+						float fade[4];
+
+						NativeModelDraw_ComposeRows(inst, qx, qy, qw, &h); /* for h: the depth axis */
+						if (!NativeModelSplit_Compose(&inst->split, part, inst->rot, inst->trans, inst->h, inst->ofx, inst->ofy, qx, qy, qw, plane))
+						{
+							break;
+						}
+						NativeModelDraw_Fade(inst, fade);
+						if (part == 1)
+						{
+							fade[3] *= 1.0f / (float)(1 << inst->split.shade);
+						}
+						N3DS_ModelDraw_Instance(qx, qy, qw, h, fade);
+						N3DS_ModelDraw_Clip(plane, h);
+						bound = 1;
+					}
+					N3DS_ModelDraw_Resident(inst->resPositions, mesh->consts, &mesh->indices[grp->firstIndex], (int)grp->indexCount, grp->unit, grp->blend,
+					                        grp->cullable ? (flip ? 2 : 1) : 0);
+				}
+			}
+		}
+	}
+	N3DS_ModelDraw_End();
+}
+
 void NativeModelDraw_IssueForWalk(void)
 {
 	/* The captured triangles carry their fade in their colours. */
@@ -1438,6 +1544,10 @@ void NativeModelDraw_IssueForWalk(void)
 		int instanceBound = 0;
 		u32 t;
 
+		if (inst->split.mode != NATIVE_MODEL_SPLIT_NONE)
+		{
+			continue; /* NativeModelDraw_IssueSplitForWalk */
+		}
 		NativeModelDraw_ComposeRows(inst, qx, qy, qw, &h);
 
 		if (h == 0.0f)
@@ -1833,6 +1943,16 @@ int NativeModelEmit_Resident(const struct Instance *worldInst, const struct Inst
 	(void)depthFade;
 	(void)worldInst;
 	(void)idpp;
+	return 0;
+}
+
+int NativeModelEmit_ResidentSplit(const struct Instance *worldInst, const struct InstDrawPerPlayer *idpp, int mode, int preTransform, int shade)
+{
+	(void)worldInst;
+	(void)idpp;
+	(void)mode;
+	(void)preTransform;
+	(void)shade;
 	return 0;
 }
 

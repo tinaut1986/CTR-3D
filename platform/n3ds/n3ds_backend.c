@@ -1540,6 +1540,7 @@ static int s_modelULocFade = -1;
  * bracket has set, and the last buffers bound. */
 static int s_modelResLayout = 0;
 static int s_modelResSide = 0;
+static int s_modelClipOn = 0;
 static const void *s_modelResPositions = NULL;
 static const void *s_modelResConsts = NULL;
 #define N3DS_MODEL_ATLAS_UNITS 2
@@ -1765,6 +1766,7 @@ enum
 	N3DS_STEREO_OP_TRACK_END,
 	N3DS_STEREO_OP_MODEL_BEGIN,
 	N3DS_STEREO_OP_MODEL_INSTANCE,
+	N3DS_STEREO_OP_MODEL_CLIP,
 	N3DS_STEREO_OP_MODEL_RUN,
 	N3DS_STEREO_OP_MODEL_RESIDENT,
 	N3DS_STEREO_OP_MODEL_END
@@ -1802,6 +1804,10 @@ typedef struct N3DS_StereoOp
 			s8 unit;
 			u8 blend, side;
 		} mres; /* MODEL_RESIDENT */
+		struct
+		{
+			float plane[4], h;
+		} mclip; /* MODEL_CLIP */
 	} u;
 } N3DS_StereoOp;
 
@@ -5182,6 +5188,15 @@ void N3DS_ModelDraw_Begin(void)
 	s_modelDrawActive = 1;
 }
 
+static void N3DS_ModelDraw_Unclip(void)
+{
+	if (s_modelClipOn)
+	{
+		GPUCMD_AddWrite(GPUREG_FRAGOP_CLIP, 0);
+		s_modelClipOn = 0;
+	}
+}
+
 void N3DS_ModelDraw_Instance(const float *qx, const float *qy, const float *qw, float h, const float *fade)
 {
 	{
@@ -5213,6 +5228,73 @@ void N3DS_ModelDraw_Instance(const float *qx, const float *qy, const float *qw, 
 	 * every draw to avoid the stale-register issue noted above. */
 	C3D_FVUnifSet(GPU_VERTEX_SHADER, s_modelULocH, h, 0.0f, 0.0f, 0.0f);
 	C3D_FVUnifSet(GPU_VERTEX_SHADER, s_modelULocFade, fade[0], fade[1], fade[2], fade[3]);
+	N3DS_ModelDraw_Unclip();
+}
+
+/*
+ * The PICA's user clip plane: it keeps what has dot(plane, outpos) >= 0, and cuts
+ * the triangles that cross it exactly, UVs and colours included. The plane arrives
+ * over (a, b, w, 1), a = w * screenX; the 1 comes back out of the shader's own
+ * S.z = B / h + w * pdFar, and its parallax a += w * k - kC / h is undone here. Both
+ * hold while the depth is not clamped (nearer than 64 units).
+ */
+void N3DS_ModelDraw_Clip(const float plane[4], float h)
+{
+	const float *stereo = s_stereoVecWorld[s_stereoEye];
+	const float invScale = 1.0f / 2095040.0f; /* ctr_model.v.pica: pdScale, pdFar */
+	const float pdFar = -31.968f;
+	float s[4], out[4], one, scale = 0.0f;
+	u32 words[5];
+	int i;
+
+	{
+		N3DS_StereoOp *op = N3DS_StereoRecord(N3DS_STEREO_OP_MODEL_CLIP);
+
+		if (op != NULL)
+		{
+			memcpy(op->u.mclip.plane, plane, sizeof(op->u.mclip.plane));
+			op->u.mclip.h = h;
+		}
+	}
+	if (!s_modelDrawActive)
+	{
+		return;
+	}
+	if (h < 1.0f)
+	{
+		h = 1.0f; /* as the shader */
+	}
+
+	one = plane[3] + (plane[0] * stereo[1] / h);
+	s[0] = plane[0];
+	s[1] = plane[1];
+	s[2] = one * h * invScale;
+	s[3] = plane[2] - (plane[0] * stereo[0]) - (s[2] * pdFar);
+
+	/* outpos = projection * S: solve out * projection = s. By hand, because the
+	 * determinant is too small for Mtx_Inverse. Mtx_OrthoTilt only mixes x and y,
+	 * scales z and translates. */
+	{
+		const C3D_FVec *p = s_projection.r;
+		const float det = (p[0].x * p[1].y) - (p[0].y * p[1].x);
+
+		out[0] = ((s[0] * p[1].y) - (s[1] * p[1].x)) / det;
+		out[1] = ((s[1] * p[0].x) - (s[0] * p[0].y)) / det;
+		out[2] = s[2] / p[2].z;
+		out[3] = s[3] - (out[0] * p[0].w) - (out[1] * p[1].w) - (out[2] * p[2].w);
+	}
+	for (i = 0; i < 4; i++)
+	{
+		scale = fmaxf(scale, fabsf(out[i]));
+	}
+	scale = (scale > 0.0f) ? (1.0f / scale) : 1.0f;
+	words[0] = 1;
+	for (i = 0; i < 4; i++)
+	{
+		words[1 + i] = f32tof24(out[i] * scale);
+	}
+	GPUCMD_AddIncrementalWrites(GPUREG_FRAGOP_CLIP, words, 5);
+	s_modelClipOn = 1;
 }
 
 /*
@@ -5458,6 +5540,7 @@ void N3DS_ModelDraw_End(void)
 {
 	N3DS_StereoRecord(N3DS_STEREO_OP_MODEL_END);
 
+	N3DS_ModelDraw_Unclip();
 	N3DS_ModelDraw_SetSide(0);
 	s_modelResLayout = 0;
 
@@ -5504,6 +5587,12 @@ void N3DS_ModelDraw_Instance(const float *qx, const float *qy, const float *qw, 
 	(void)qx;
 	(void)qy;
 	(void)qw;
+	(void)h;
+}
+
+void N3DS_ModelDraw_Clip(const float plane[4], float h)
+{
+	(void)plane;
 	(void)h;
 }
 
@@ -6117,6 +6206,11 @@ void N3DS_StereoRenderRightEye(void)
 			N3DS_ModelDraw_Instance(op->u.mtx.qx, op->u.mtx.qy, op->u.mtx.qw, op->u.mtx.h, op->u.mtx.fade);
 			break;
 		}
+		case N3DS_STEREO_OP_MODEL_CLIP:
+		{
+			N3DS_ModelDraw_Clip(op->u.mclip.plane, op->u.mclip.h);
+			break;
+		}
 		case N3DS_STEREO_OP_MODEL_RUN:
 		{
 			N3DS_ModelDraw_Run(op->u.mrun.startVertex, op->u.mrun.triCount, op->u.mrun.atlas, op->u.mrun.textured, op->u.mrun.blend);
@@ -6674,6 +6768,14 @@ unsigned int N3DS_ReadButtons(void)
 					/* Bare token toggles; 'mdlres N' sets 0/1. */
 					g_dbg_modelResident = (word[6] == ' ') ? (atoi(&word[7]) != 0) : !g_dbg_modelResident;
 					N3DS_DebugLog(g_dbg_modelResident ? "[CTR-3DS] mdlres: ON (models drawn from resident meshes)" : "[CTR-3DS] mdlres: OFF (captured every frame)");
+				}
+				else if (strncmp(word, "mdlsplit", 8) == 0)
+				{
+					extern int g_dbg_modelSplit;
+
+					/* Bare token toggles; 'mdlsplit N' sets 0/1. */
+					g_dbg_modelSplit = (word[8] == ' ') ? (atoi(&word[9]) != 0) : !g_dbg_modelSplit;
+					N3DS_DebugLog(g_dbg_modelSplit ? "[CTR-3DS] mdlsplit: ON (karts in water and on ice from resident meshes)" : "[CTR-3DS] mdlsplit: OFF (walked)");
 				}
 				else if (strcmp(word, "mdlfast") == 0)
 				{

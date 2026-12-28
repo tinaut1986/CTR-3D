@@ -5784,6 +5784,16 @@ void NativeRenderer_EndScene(void)
 	}
 #endif
 
+#if defined(CTR_NATIVE_MODEL_RENDERER) && CTR_NATIVE_MODEL_RENDERER
+	{
+		extern void NativeModelDraw_IssueSplitForWalk(void);
+
+		NativeModelDraw_IssueSplitForWalk();
+		s_mergeDepthWriteState = -1;
+	}
+	endProfT = N3DS_EndProfMark(N3DS_ENDPROF_MODEL, endProfT);
+#endif
+
 	/* Last flush point of the frame: whatever the final splits left
 	 * deferred (merge bins/segments, or just the pending run) has to be
 	 * recorded before C3D_FrameEnd submits the frame. */
