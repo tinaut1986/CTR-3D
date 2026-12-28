@@ -534,6 +534,17 @@ eight yaw sectors, in the order the ordering table gave the faces. A dome with a
 OT offset, or too large, stays on the packets. Old 2DS, Crash Cove, same spot: 49 -> 57 fps
 (debug build), 20.4 -> 17.5 ms a frame.
 
+Karts in water, mud or on ice (`include/platform/native_model_split.h`, dumpreq
+`mdlsplit`): retail cuts every triangle at the surface, and on ice draws the upper half
+again mirrored. Here each half is the whole mesh with the PICA's user clip plane
+(`GPUREG_FRAGOP_CLIP`), the darkened half through the fade uniform. They are drawn in
+the slot their packets had, after the track and before the merge flush, so splashes and
+shadows still blend over them. Only the plain writers; ghosts, specular and depth-fade
+instances are still walked. Old 2DS, production build, one lap driven by the AI, average
+(worst second): Blizzard Bluff 51.1 (22) -> 56.6 fps (49), Polar Pass 54.7 (23) -> 57.0
+(48), Dingo Canyon 56.5 (37) -> 56.4 (47), Tiny Arena 47.0 (36) -> 47.1 (38). Not run
+with 3D on a console yet.
+
 `tests/perf-parity/resident_main.c` (run by `run.sh`) holds the meshes against the
 walk; `CTR_DISC_IMAGE=<ctr-u.bin>` adds every model and frame of the disc.
 
