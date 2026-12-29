@@ -1468,6 +1468,7 @@ int g_dbg_stPass2 = 1;
  * producer stays in the guarded block, so a capture-OFF build leaves them 0 and
  * the direct-emit sky/glow paths simply never trigger. */
 global_variable int s_skyNodeActive;
+global_variable int s_starNodeActive; /* a star: also counted as sky */
 /* s46: same per-packet tagging for the glow slice (subset of the sky span).
  * Read by the direct-emit vertex loop to decide the wide-window X stretch. */
 global_variable int s_glowNodeActive;
@@ -2272,7 +2273,7 @@ global_variable uintptr_t s_tagEnvelopeHi;
 typedef struct TagMemo
 {
 	uintptr_t lo, hi; /* hi 0 = empty */
-	u8 sky, menubd, glow, uimap, uifps, uipic, hudshine, uihud;
+	u8 sky, star, menubd, glow, uimap, uifps, uipic, hudshine, uihud;
 } TagMemo;
 global_variable TagMemo s_tagMemo[TAG_MEMO_SLOTS];
 global_variable const TagMemo *s_tagMemoLast = s_tagMemo;
@@ -2398,7 +2399,8 @@ internal __attribute__((noinline)) void NativeGpu_TagLookup(uintptr_t addr)
 			memo->hi = (s_tagEnds[i] < memo->hi) ? s_tagEnds[i] : memo->hi;
 		}
 	}
-	memo->sky = (u8)(NativeGpu_IsSkyPacket(addr) || NativeGpu_IsStarPacket(addr));
+	memo->star = (u8)NativeGpu_IsStarPacket(addr);
+	memo->sky = (u8)(NativeGpu_IsSkyPacket(addr) || memo->star);
 	memo->menubd = (u8)(NativeGpu_IsMenuBackdropPacket(addr) != 0);
 	memo->glow = (u8)(NativeGpu_IsGlowPacket(addr) != 0);
 	memo->uimap = (u8)(NativeGpu_IsUiMapPacket(addr) != 0);
@@ -2435,6 +2437,7 @@ force_inline void NativeGpu_TagWalkNode(uintptr_t addr)
 			memo = s_tagMemoLast;
 		}
 		s_skyNodeActive = memo->sky;
+		s_starNodeActive = memo->star;
 		s_menubdNodeActive = memo->menubd;
 		s_glowNodeActive = memo->glow;
 		s_uimapNodeActive = memo->uimap;
@@ -2447,6 +2450,7 @@ force_inline void NativeGpu_TagWalkNode(uintptr_t addr)
 	{
 		/* Outside every tag range (see NativeGpu_InTagEnvelope). */
 		s_skyNodeActive = 0;
+		s_starNodeActive = 0;
 		s_menubdNodeActive = 0;
 		s_glowNodeActive = 0;
 		s_uimapNodeActive = 0;
@@ -2731,20 +2735,25 @@ internal int PacketDepth_ResolveXY_Impl(const s16 *xs, const s16 *ys, int n, u16
 		 * the sky forward off the far plane. Flat across the primitive: a backdrop
 		 * at infinity has no per-vertex relief. The sky is opaque, so it still
 		 * writes depth -- harmless at 0, since nothing is farther.
+		 *
+		 * The stars take the next stamp: they go over the dome, and the resident dome
+		 * (NativeSkyMesh_Issue) has written the far plane by the time they are drawn.
 		 */
-		*out = 0;
+		const u16 far = s_starNodeActive ? 1 : 0;
+
+		*out = far;
 		if (perVert)
 		{
 			for (i = 0; i < n; i++)
 			{
-				perVert[i] = 0;
+				perVert[i] = far;
 			}
 		}
 		if (perVertPar)
 		{
 			for (i = 0; i < n; i++)
 			{
-				perVertPar[i] = 0;
+				perVertPar[i] = far;
 			}
 		}
 		s_pendingDepthIsModel = 0;
