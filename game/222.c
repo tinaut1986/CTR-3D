@@ -65,8 +65,8 @@ void AA_EndEvent_DrawMenu(void)
 
 	struct GameTracker *gGT = sdata->gGT;
 	struct Driver *driver = gGT->drivers[0];
-	s32 numPlayers = gGT->numPlyrCurrGame;
-	s32 totalRacers = numPlayers + gGT->numBotsNextGame;
+	s32 numPlayers = OwnView_Num(); // views on screen: the layout
+	s32 totalRacers = gGT->numPlyrCurrGame + gGT->numBotsNextGame;
 	struct AdvProgress *adv = &sdata->advProgress;
 	struct Instance *hudC = sdata->ptrHudC;
 	struct Instance *hudT = sdata->ptrHudT;
@@ -282,10 +282,12 @@ void AA_EndEvent_DrawMenu(void)
 		didWin = didEarnCtrToken;
 	}
 
-	for (s32 i = 0; i < numPlayers; i++)
+	for (s32 i = 0; i < gGT->numPlyrCurrGame; i++)
 	{
 		// Draw how much time it took to finish laps and race
+		OwnView_HudBegin(i);
 		AA_EndEvent_DisplayTime(i, lerpEndY);
+		OwnView_HudEnd();
 	}
 
 	elapsedFrames = sdata->framesSinceRaceEnded;
@@ -541,9 +543,10 @@ void AA_EndEvent_DisplayTime(s16 driverId, s16 timeOffsetFrames)
 	struct GameTracker *gGT = sdata->gGT;
 	struct Driver *driver = gGT->drivers[driverId];
 
-	s32 numPlayers = gGT->numPlyrCurrGame;
+	s32 numPlayers = OwnView_Num(); // views on screen: the layout
+	s32 slot = OwnView_Active() ? 0 : driverId;
 	struct UiElement2D *hudArray = data.hudStructPtr[numPlayers - 1];
-	struct UiElement2D *hud = &hudArray[driverId * AA_HUD_ELEMENTS_PER_DRIVER];
+	struct UiElement2D *hud = &hudArray[slot * AA_HUD_ELEMENTS_PER_DRIVER];
 	struct Instance *bigNum = driver->instBigNum;
 
 	// Lap time box height
@@ -582,7 +585,7 @@ void AA_EndEvent_DisplayTime(s16 driverId, s16 timeOffsetFrames)
 		sdata->framesSinceRaceEnded = framesElapsed;
 		driver->framesSinceRaceEnded_forThisDriver = framesElapsed;
 
-		sdata->numIconsEOR = numPlayers + gGT->numBotsNextGame;
+		sdata->numIconsEOR = gGT->numPlyrCurrGame + gGT->numBotsNextGame;
 
 		// clear gamepad input (for menus)
 		RECTMENU_ClearInput();
@@ -595,7 +598,7 @@ void AA_EndEvent_DisplayTime(s16 driverId, s16 timeOffsetFrames)
 	// Player 2
 	lerpEndY = 0x41;
 
-	if (driverId == 0)
+	if (slot == 0)
 	{
 		lerpEndY = -0x3d;
 	}
@@ -639,7 +642,7 @@ void AA_EndEvent_DisplayTime(s16 driverId, s16 timeOffsetFrames)
 	// Player 2
 	lerpEndY = 0x89;
 
-	if (driverId == 0)
+	if (slot == 0)
 	{
 		lerpEndY = 9;
 	}
@@ -664,7 +667,7 @@ void AA_EndEvent_DisplayTime(s16 driverId, s16 timeOffsetFrames)
 	// === DrawRaceClock ===
 
 	lerpEndY = 0xc3;
-	if (driverId == 0)
+	if (slot == 0)
 	{
 		lerpEndY = 0x3e;
 	}

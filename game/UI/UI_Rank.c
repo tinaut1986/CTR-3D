@@ -182,6 +182,12 @@ void UI_DrawRankedDrivers(void)
 			visibleRankCount = UI_RANK_VISIBLE_BOSS_COUNT;
 		}
 
+		// Several players, one view each: no numbers for places nobody can take
+		if (OwnView_Active() && ((gGT->numPlyrCurrGame + gGT->numBotsNextGame) < visibleRankCount))
+		{
+			visibleRankCount = gGT->numPlyrCurrGame + gGT->numBotsNextGame;
+		}
+
 #if defined(CTR_NATIVE) && CTR_NATIVE_GTE_CAPTURE
 		int extraRows = 0;
 

@@ -3,8 +3,10 @@
 // One player per console. See include/ctr_own_view.h. Not retail code.
 
 int g_ownView = -1;
+int g_ownViewDrawn = 0;
 int g_ownViewHudHidden = 0;
 
+static int s_ownViewShow = -1;
 static uint32_t s_ownViewHiddenOT[8];
 static uint32_t *s_ownViewSavedUI;
 static uint32_t *s_ownViewSavedMemUI;
@@ -27,6 +29,24 @@ int OwnView_Num(void)
 int OwnView_Index(void)
 {
 	return OwnView_First(sdata->gGT->numPlyrCurrGame);
+}
+
+void OwnView_Show(int playerIndex)
+{
+	s_ownViewShow = playerIndex;
+}
+
+// Before the frame's ordering tables are handed out: the drawn view cannot
+// change halfway through a frame.
+void OwnView_BeginFrame(void)
+{
+	int numPlyr = sdata->gGT->numPlyrCurrGame;
+
+	g_ownViewDrawn = ((s_ownViewShow >= 0) && (s_ownViewShow < numPlyr)) ? s_ownViewShow : g_ownView;
+	if (g_ownViewDrawn < 0)
+	{
+		g_ownViewDrawn = 0;
+	}
 }
 
 void OwnView_HudBegin(int playerIndex)
@@ -66,7 +86,7 @@ int OwnView_InstanceIndex(struct Instance *inst)
 
 	if (idpp[0].pushBuffer != &gGT->pushBuffer_UI)
 	{
-		return g_ownView;
+		return g_ownViewDrawn;
 	}
 
 	// A 2D instance: only slot 0 has a push buffer.
@@ -74,7 +94,18 @@ int OwnView_InstanceIndex(struct Instance *inst)
 	{
 		struct Driver *d = gGT->drivers[i];
 
-		if ((i != g_ownView) && (d != NULL) && ((d->instBigNum == inst) || (d->instFruitDisp == inst)))
+		if (d == NULL)
+		{
+			continue;
+		}
+
+		// the fruit counter goes away at the finish line, and its model with it
+		if ((d->instFruitDisp == inst) && ((d->actionsFlagSet & ACTION_RACE_FINISHED) != 0))
+		{
+			return -1;
+		}
+
+		if ((i != g_ownView) && ((d->instBigNum == inst) || (d->instFruitDisp == inst)))
 		{
 			return -1;
 		}

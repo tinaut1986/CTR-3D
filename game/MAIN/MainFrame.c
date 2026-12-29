@@ -210,6 +210,7 @@ void MainFrame_ResetDB(struct GameTracker *gGT)
 	CTR_EmptyFunc_MainFrame_ResetDB();
 	DecalGlobal_EmptyFunc_MainFrame_ResetDB();
 
+	OwnView_BeginFrame();
 	ClearOTagR((u32 *)otSwapchainDB, OwnView_Num() << 10 | 6);
 
 	for (iVar4 = 0; iVar4 < sdata->gGT->numPlyrCurrGame; iVar4++)
@@ -220,7 +221,7 @@ void MainFrame_ResetDB(struct GameTracker *gGT)
 		// the chain; whatever links into the others is never drawn.
 		if (OwnView_Active())
 		{
-			block = (iVar4 == g_ownView) ? 0 : 1;
+			block = (iVar4 == OwnView_Index()) ? 0 : 1;
 		}
 		gGT->pushBuffer[iVar4].ptrOT = (uint32_t *)((int)otSwapchainDB + block * 0x1000 + 0x18);
 	}

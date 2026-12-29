@@ -26,6 +26,12 @@
 // The player this console draws (0-3), or -1 for retail's split screen.
 extern int g_ownView;
 
+// The end-of-race screen shows the winner on every console: ask for another
+// player's view from the next frame on, or -1 for this console's own.
+void OwnView_Show(int playerIndex);
+void OwnView_BeginFrame(void);
+extern int g_ownViewDrawn;
+
 struct GameTracker;
 struct Instance;
 
@@ -38,12 +44,12 @@ int OwnView_Index(void);
 
 static inline int OwnView_First(int numPlyr)
 {
-	return OwnView_ActiveFor(numPlyr) ? g_ownView : 0;
+	return OwnView_ActiveFor(numPlyr) ? g_ownViewDrawn : 0;
 }
 
 static inline int OwnView_End(int numPlyr)
 {
-	return OwnView_ActiveFor(numPlyr) ? (g_ownView + 1) : numPlyr;
+	return OwnView_ActiveFor(numPlyr) ? (g_ownViewDrawn + 1) : numPlyr;
 }
 
 // The HUD code of a player this console does not draw still has to run: it

@@ -165,6 +165,7 @@ u32 main(void)
 			}
 
 			Lockstep_RaceStart(gGT);
+			OwnView_Show(-1);
 			DropRain_Reset(gGT);
 			GAMEPROG_GetPtrHighScoreTrack();
 			MainInit_FinalizeInit(gGT);

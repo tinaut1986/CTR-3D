@@ -12,6 +12,8 @@
  *   level=3     track
  *   seed=1      race seed; also changes the pads
  *   bots=0      1 = arcade race with AI karts, 2 = battle
+ *   laps=3      laps
+ *   finish=0    race frame that puts everybody at the last lap's end, 0 = never
  *   frames=3000 race frames before closing
  *   shot=600    a picture (OUT-NNNNN.bmp) every so many race frames, 0 = none
  *   out=PATH    prefix for the pictures and the sums (OUT.txt)
@@ -28,7 +30,7 @@ int g_nativeTurbo = 0;
 
 struct NativeMpTest
 {
-	int on, players, view, level, seed, bots, frames, shot, turbo, jitter;
+	int on, players, view, level, seed, bots, laps, finish, frames, shot, turbo, jitter;
 	int state, menuFrames, raceFrames;
 	char out[200];
 	FILE *log;
@@ -60,6 +62,8 @@ void NativeMpTest_ConfigureFromArgs(int argc, char **argv)
 		s_mpTest.level = NativeMpTest_Value(spec, "level=", 3);
 		s_mpTest.seed = NativeMpTest_Value(spec, "seed=", 1);
 		s_mpTest.bots = NativeMpTest_Value(spec, "bots=", 0);
+		s_mpTest.laps = NativeMpTest_Value(spec, "laps=", 3);
+		s_mpTest.finish = NativeMpTest_Value(spec, "finish=", 0);
 		s_mpTest.frames = NativeMpTest_Value(spec, "frames=", 3000);
 		s_mpTest.shot = NativeMpTest_Value(spec, "shot=", 600);
 		s_mpTest.turbo = NativeMpTest_Value(spec, "turbo=", 1);
@@ -154,6 +158,36 @@ internal void NativeMpTest_Drive(struct GameTracker *gGT, int player, struct Pla
 	pad->buttons[1] = (u8)~held1;
 }
 
+// From race frame `finish` on, one player a second is put at the end of the
+// last lap; the pads then answer the "press X" of each player in turn.
+internal void NativeMpTest_Finish(struct GameTracker *gGT, struct PlatformInputPadSnapshot *pads)
+{
+	for (int i = 0; i < s_mpTest.players; i++)
+	{
+		struct Driver *d = gGT->drivers[i];
+
+		if ((d != NULL) && ((d->actionsFlagSet & ACTION_RACE_FINISHED) == 0) && (s_mpTest.raceFrames >= (s_mpTest.finish + (i * 30))))
+		{
+			d->actionsFlagSet &= ~ACTION_BEHIND_START_LINE;
+			d->lapIndex = (u8)(gGT->numLaps - 1);
+			d->distanceToFinish_curr = 100;
+		}
+	}
+
+	if ((gGT->gameMode1 & END_OF_RACE) == 0)
+	{
+		return;
+	}
+	for (int i = 0; i < s_mpTest.players; i++)
+	{
+		const int start = 115 - (i * 25);
+		const int timer = gGT->timerEndOfRaceVS;
+
+		pads[i].buttons[0] = 0xff;
+		pads[i].buttons[1] = ((timer <= start) && (timer > (start - 3)) && (timer != 0)) ? (u8)~0x40 : 0xff;
+	}
+}
+
 internal void NativeMpTest_Screenshot(void)
 {
 	char path[230];
@@ -211,7 +245,7 @@ int NativeMpTest_BeginFrame(void)
 				data.characterIDs[i] = racers[i];
 			}
 			gGT->numPlyrNextGame = (u8)s_mpTest.players;
-			gGT->numLaps = 3;
+			gGT->numLaps = (u8)s_mpTest.laps;
 			gGT->gameMode1 &= ~(BATTLE_MODE | ADVENTURE_MODE | TIME_TRIAL | RELIC_RACE | ARCADE_MODE);
 			if (s_mpTest.bots == 1)
 			{
@@ -264,6 +298,10 @@ int NativeMpTest_BeginFrame(void)
 		for (int i = 0; i < s_mpTest.players; i++)
 		{
 			NativeMpTest_Drive(gGT, i, &pads[i]);
+		}
+		if ((s_mpTest.finish > 0) && (s_mpTest.raceFrames >= s_mpTest.finish))
+		{
+			NativeMpTest_Finish(gGT, pads);
 		}
 		if (s_mpTest.raceFrames++ >= s_mpTest.frames)
 		{

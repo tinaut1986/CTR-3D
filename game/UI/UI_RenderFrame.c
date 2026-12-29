@@ -517,7 +517,7 @@ void UI_RenderFrame_Racing()
 			{
 				if (((playerStruct->actionsFlagSet & ACTION_RACE_FINISHED) == 0) || ((
 				                                                                        // if numPlyrCurrGame is 2
-				                                                                        numPlyr == '\x02' &&
+				                                                                        ((numPlyr == '\x02') || OwnView_Active()) &&
 
 				                                                                        // AND
 
@@ -662,7 +662,11 @@ void UI_RenderFrame_Racing()
 	{
 		playerStruct = gGT->drivers[OwnView_Index()];
 
-		HUD_GROUP(HUD_GROUP_CLOCK, UI_DrawRaceClock(0x14, 8, UI_RACE_CLOCK_SHOW_CURRENT_TIME, playerStruct));
+		// a battle has its own clock, and only when it has a time limit
+		if (!OwnView_Active() || ((gameMode1 & BATTLE_MODE) == 0))
+		{
+			HUD_GROUP(HUD_GROUP_CLOCK, UI_DrawRaceClock(0x14, 8, UI_RACE_CLOCK_SHOW_CURRENT_TIME, playerStruct));
+		}
 
 		turboThread = 0;
 		turboThreadObject = 0;
