@@ -7063,6 +7063,13 @@ unsigned int N3DS_ReadButtons(void)
 					g_dbg_resolveMemo ^= 1;
 					N3DS_DebugLog(g_dbg_resolveMemo ? "[CTR-3DS] resolve memo: ON" : "[CTR-3DS] resolve memo: OFF");
 				}
+				else if (strncmp(word, "huddirect", 9) == 0)
+				{
+					extern int g_dbg_hudDirect;
+
+					g_dbg_hudDirect = (word[9] == ' ') ? (atoi(&word[10]) != 0) : !g_dbg_hudDirect;
+					N3DS_DebugLog(g_dbg_hudDirect ? "[CTR-3DS] huddirect: ON (bottom HUD and map straight to their vertex lists)" : "[CTR-3DS] huddirect: OFF");
+				}
 				else if (strncmp(word, "skippass", 8) == 0)
 				{
 					extern int g_dbg_skipEmptyPass;

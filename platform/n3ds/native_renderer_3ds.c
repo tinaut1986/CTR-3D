@@ -818,6 +818,13 @@ int g_dbg_skipEmptyPass = 1;
 global_variable u64 s_resolveBlocks;  /* blocks of the last resolved cell (NativeTexBlocks_Build) */
 global_variable int s_resolveTiles;   /* and its side in 8x8 tiles */
 global_variable u32 s_emptyPassTris;
+#if CTR_NATIVE_DIRECT_EMIT
+/* native_direct_emit.c, later in this TU: the bottom HUD's direct path. */
+internal void NativeHudDirect_NextFrame(void);
+global_variable u32 s_hudDirectNodes;
+global_variable u32 s_hudPacketNodes;
+global_variable u8 s_hudPacketCode; /* the last prim that latched a list to packets */
+#endif
 
 /* PROBE: ablate the per-triangle fb-mirror overlap test inside
  * N3DS_ResolveTriangleTexture. Platform_EndScene re-arms s_fbMirrorStale
@@ -4841,6 +4848,9 @@ internal void N3DS_DrawBottomMapPass(void)
 		}
 	}
 	s_btmhSegCount = 0;
+#if CTR_NATIVE_DIRECT_EMIT
+	NativeHudDirect_NextFrame();
+#endif
 	memset(s_btmhFHas, 0, sizeof(s_btmhFHas));
 	if (!lean)
 	{
@@ -6604,6 +6614,11 @@ void NativeRenderer_SwapWindow(void)
 
 				snprintf(cacheLine, sizeof(cacheLine), "[CTR-3DS] rmemo on=%d hits=%lu emptyPassTris=%lu", g_dbg_resolveMemo, (unsigned long)s_resolveMemoHits,
 				         (unsigned long)s_emptyPassTris);
+#if CTR_NATIVE_DIRECT_EMIT
+				N3DS_DebugLog(cacheLine);
+				snprintf(cacheLine, sizeof(cacheLine), "[CTR-3DS] huddirect nodes=%lu by packet=%lu (last latch code %02x)", (unsigned long)s_hudDirectNodes,
+				         (unsigned long)s_hudPacketNodes, s_hudPacketCode);
+#endif
 				N3DS_DebugLog(cacheLine);
 
 				snprintf(cacheLine, sizeof(cacheLine),
