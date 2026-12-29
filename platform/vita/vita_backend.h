@@ -20,8 +20,10 @@ int CTR_VitaMain(int argc, char *argv[]);
 
 /* Clocks and the log's folder. */
 void Vita_EarlyInit(void);
-/* Starts vitaGL. 0 when it could not (missing libshacccg.suprx). */
+/* Starts vitaGL. 0 when it could not. */
 int Vita_GlInit(void);
+/* Whether the console has the shader compiler that vitaGL needs. */
+int Vita_HasShaderCompiler(void);
 void Vita_GlSwap(void);
 /* A line on the debug console, for what happens before the log exists. */
 void Vita_DebugLog(const char *line);

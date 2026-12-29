@@ -26,6 +26,22 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 
 #endif // def WIN32
 
+#ifdef __vita__
+#define FRAG_OUT "gl_FragColor"
+
+// Set when the shaders could not be compiled (no libshacccg.suprx): the game
+// runs without a picture instead of crashing in the first draw, which also
+// lets an emulator without that file check the game's logic.
+global_variable int s_noShaders;
+
+#define glDrawArrays(...)      do { if (!s_noShaders) glDrawArrays(__VA_ARGS__); } while (0)
+#define glClear(...)           do { if (!s_noShaders) glClear(__VA_ARGS__); } while (0)
+#define glBlitFramebuffer(...) do { if (!s_noShaders) glBlitFramebuffer(__VA_ARGS__); } while (0)
+#define glUseProgram(...)      do { if (!s_noShaders) glUseProgram(__VA_ARGS__); } while (0)
+#else
+#define FRAG_OUT "fragColor"
+#endif
+
 #define VRAM_FORMAT          GL_RG
 #ifdef __vita__
 #define VRAM_INTERNAL_FORMAT GL_RG
@@ -118,6 +134,11 @@ internal int NativeRenderer_InitialiseGLContext(char *windowName, int fullscreen
 	// vitaGL owns the screen; SDL's window is only there for its events.
 	(void)fullscreen;
 	g_window = SDL_CreateWindow(windowName, g_windowWidth, g_windowHeight, 0);
+	if (!Vita_HasShaderCompiler())
+	{
+		s_noShaders = 1;
+		NATIVE_RENDERER_ERROR("No ur0:data/libshacccg.suprx: no picture\n");
+	}
 	return Vita_GlInit();
 #else
 	SDL_WindowFlags windowFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
@@ -578,8 +599,8 @@ GLint u_psxTextureOutputStpLoc;
 	    "	}\n"                                                                                                                                        \
 	    "	void main() {\n"                                                                                                                            \
 	    "		vec4 color = (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"                         \
-	    "		fragColor = dither(color * v_color);\n"                                                                                                    \
-	    "		fragColor.a = (psxDrawMaskSet != 0 || (psxTextureOutputStp != 0 && sampledStp >= 0.5)) ? 1.0 : 0.0;\n"                                     \
+	    "		" FRAG_OUT " = dither(color * v_color);\n"                                                                                                    \
+	    "		" FRAG_OUT ".a = (psxDrawMaskSet != 0 || (psxTextureOutputStp != 0 && sampledStp >= 0.5)) ? 1.0 : 0.0;\n"                                     \
 	    "	}\n"
 
 global_variable const char *gpu_shader_common = "	varying vec4 v_texcoord;\n"
@@ -597,8 +618,8 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
                                  "	void main() {\n"
                                  "		vec2 tc = v_texcoord.xy * texelSize + texelSize * 0.5;\n"
                                  "		vec4 color = texture2D(s_texture, tc);\n"
-                                 "		fragColor = dither(color * v_color);\n"
-                                 "		fragColor.a = float(psxDrawMaskSet);\n"
+                                 "		" FRAG_OUT " = dither(color * v_color);\n"
+                                 "		" FRAG_OUT ".a = float(psxDrawMaskSet);\n"
                                  "	}\n";
 
 // De-snapped variant reconstructs the GTE's discarded sub-pixel fraction from
@@ -656,11 +677,22 @@ internal int NativeRenderer_Shader_CheckShaderStatus(GLuint shader)
 		return 1;
 	}
 
+#ifdef __vita__
+	if (!s_noShaders)
+	{
+		s_noShaders = 1;
+		NATIVE_RENDERER_ERROR("No shaders: is ur0:data/libshacccg.suprx there? No picture from here on.\n");
+	}
+#endif
+
+	info[0] = '\0';
 	glGetShaderInfoLog(shader, sizeof(info), NULL, info);
 	if (info[0] && strlen(info) > 8)
 	{
 		NATIVE_RENDERER_ERROR("%s\n", info);
+#ifndef __vita__
 		assert(0);
+#endif
 	}
 
 	return 0;
@@ -682,7 +714,9 @@ internal int NativeRenderer_Shader_CheckProgramStatus(GLuint program)
 	if (info[0] && strlen(info) > 8)
 	{
 		NATIVE_RENDERER_ERROR("%s\n", info);
+#ifndef __vita__
 		assert(0);
+#endif
 	}
 
 	return 0;
@@ -765,6 +799,13 @@ internal ShaderID NativeRenderer_Shader_Compile(const char *source, bool isPsxSh
 		glAttachShader(program, fragmentShader);
 		glDeleteShader(fragmentShader);
 	}
+
+#ifdef __vita__
+	if (s_noShaders)
+	{
+		return program;
+	}
+#endif
 
 	glBindAttribLocation(program, a_position, "a_position");
 	glBindAttribLocation(program, a_texcoord, "a_texcoord");
@@ -2126,7 +2167,10 @@ void NativeRenderer_SwapWindow(void)
 {
 	NativePerf_BeginScope(NATIVE_PERF_BUCKET_SWAP_WINDOW);
 #ifdef __vita__
-	Vita_GlSwap();
+	if (!s_noShaders)
+	{
+		Vita_GlSwap();
+	}
 #else
 	SDL_GL_SwapWindow(g_window);
 #endif

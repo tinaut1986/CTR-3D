@@ -27,11 +27,31 @@ int _newlib_heap_size_user = 192 * 1024 * 1024;
 
 static int GameThread(SceSize args, void *argp)
 {
-	static char *argv[] = {(char *)"ctr3d", NULL};
+	static char *argv[16] = {(char *)"ctr3d", NULL};
+	int argc = 1;
 
 	(void)args;
 	(void)argp;
-	sceKernelExitProcess(CTR_VitaMain(1, argv));
+#if defined(CTR_INTERNAL)
+	{
+		/* The PC tests' arguments (--mp-test ...), from a file. */
+		static char line[512];
+		FILE *file = fopen(VITA_DATA_DIR "/args.txt", "r");
+
+		if (file != NULL)
+		{
+			if (fgets(line, sizeof(line), file) != NULL)
+			{
+				for (char *word = strtok(line, " \r\n"); (word != NULL) && (argc < 15); word = strtok(NULL, " \r\n"))
+				{
+					argv[argc++] = word;
+				}
+			}
+			fclose(file);
+		}
+	}
+#endif
+	sceKernelExitProcess(CTR_VitaMain(argc, argv));
 	return 0;
 }
 
@@ -77,6 +97,15 @@ int Vita_GlInit(void)
 		started = 1;
 	}
 	return started;
+}
+
+int Vita_HasShaderCompiler(void)
+{
+	/* The two places vitaGL looks in. */
+	static const char *const paths[] = {"ur0:data/libshacccg.suprx", "ur0:data/external/libshacccg.suprx"};
+	SceIoStat info;
+
+	return (sceIoGetstat(paths[0], &info) >= 0) || (sceIoGetstat(paths[1], &info) >= 0);
 }
 
 void Vita_GlSwap(void)
