@@ -540,6 +540,7 @@ typedef struct
 	GLint psxDrawMaskSetLoc;
 	GLint psxTextureOutputStpLoc;
 	GLint psxBlendLoc;
+	GLint screenLoc;
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 	GLint cameraLoc[5];
 #endif
@@ -569,14 +570,14 @@ GLint u_psxSemiTransPassLoc;
 GLint u_psxDrawMaskSetLoc;
 GLint u_psxTextureOutputStpLoc;
 global_variable GLint s_psxBlendLoc;
+global_variable GLint s_screenLoc = -1;
 
 // No integers: the Vita's compiler makes "precision lowp int" a fraction, and 1 / 2 is not 0.
+// texelPSX: the colour of texel tc, whose VRAM word is `comp`.
 #define GPU_SAMPLE_TEXTURE_4BIT_FUNC                                             \
 	"	// returns 16 bit colour\n"                                                \
-	"	vec2 samplePSX(vec2 tc) {\n"                                               \
-	"		vec2 uv = (tc * vec2(0.25, 1.0) + v_page_clut.xy) * c_VRAMTexel;\n"       \
-	"		vec2 comp = VRAM(uv);\n"                                                  \
-	"		float index = floor(fract(tc.x / 4.0 + 0.0001) * 4.0);\n"                 \
+	"	vec2 texelPSX(vec2 tc, vec2 comp) {\n"                                     \
+	"		float index = floor(fract(tc.x / 4.0 + 0.00025) * 4.0); // c_UVFudge too\n" \
 	"		float high = step(1.5, index);\n"                                         \
 	"		float v = mix(comp.x, comp.y, high) * (255.0 / 16.0);\n"                  \
 	"		float f = floor(v + 0.001);\n"                                            \
@@ -588,20 +589,15 @@ global_variable GLint s_psxBlendLoc;
 
 #define GPU_SAMPLE_TEXTURE_8BIT_FUNC                                      \
 	"	// returns 16 bit colour\n"                                         \
-	"	vec2 samplePSX(vec2 tc) {\n"                                        \
-	"		vec2 uv = (tc * vec2(0.5, 1.0) + v_page_clut.xy) * c_VRAMTexel;\n" \
-	"		vec2 comp = VRAM(uv);\n"                                           \
+	"	vec2 texelPSX(vec2 tc, vec2 comp) {\n"                              \
 	"		vec2 clut_pos = v_page_clut.zw;\n"                                 \
-	"		float high = step(1.0, mod(tc.x, 2.0));\n"                         \
+	"		float high = step(1.0, mod(tc.x + 0.0005, 2.0));\n"                \
 	"		clut_pos.x += mix(comp.x, comp.y, high) * 255.0 * c_VRAMTexel.x;\n" \
 	"		return VRAM(clut_pos);\n"                                          \
 	"	}\n"
 
 #define GPU_SAMPLE_TEXTURE_16BIT_FUNC                    \
-	"	vec2 samplePSX(vec2 tc) {\n"                       \
-	"		vec2 uv = (tc + v_page_clut.xy) * c_VRAMTexel;\n" \
-	"		return VRAM(uv);\n"                               \
-	"	}\n"
+	"	vec2 texelPSX(vec2 tc, vec2 comp) { return comp; }\n"
 
 #define GPU_FETCH_VRAM_FUNC                                        \
 	"	const vec2 c_VRAMTexel = vec2(1.0 / 1024.0, 1.0 / 512.0);\n" \
@@ -640,6 +636,7 @@ global_variable GLint s_psxBlendLoc;
 #define GPU_FRAGMENT_SAMPLE_SHADER(bit)                                                                                                               \
 	GPU_FETCH_VRAM_FUNC                                                                                                                               \
 	GPU_SAMPLE_TEXTURE_##bit##BIT_FUNC                                                                                                                \
+	    "	vec2 samplePSX(vec2 tc) { return texelPSX(tc, VRAM((tc * vec2(TEXEL_WORDS, 1.0) + v_page_clut.xy) * c_VRAMTexel)); }\n"                                                                                                                                   \
 	    "	uniform sampler2D s_rgLut;\n"                                                                                                               \
 	    "	uniform int bilinearFilter;\n"                                                                                                              \
 	    "	uniform int psxSemiTransPass;\n"                                                                                                            \
@@ -685,7 +682,7 @@ global_variable GLint s_psxBlendLoc;
 	    "		return t;\n"                                                                                                                               \
 	    "	}\n"                                                                                                                                        \
 	    "	vec4 nearestTextureSample(vec2 P) {\n"                                                                                                      \
-	    "		vec2 rg = samplePSX(P);\n"                                                                                                                 \
+	    "		vec2 rg = texelPSX(P, VRAM(v_uv));\n"                                                                                                                 \
 	    "		float visible = texelVisible(rg);\n"                                                                                                       \
 	    "		sampledStp = visible * stpWeight(rg);\n"                                                                                                   \
 	    "		if(discardForSemiTransPass(visible, sampledStp, visible - sampledStp)) { discard; }\n"                                                     \
@@ -702,6 +699,7 @@ global_variable GLint s_psxBlendLoc;
 global_variable const char *gpu_shader_common = "	varying vec4 v_texcoord;\n"
                                                 "	varying vec4 v_color;\n"
                                                 "	varying vec4 v_page_clut;\n"
+                                                "	varying vec2 v_uv; // where the texel's word is: not worked out per pixel, the Vita reads it ahead\n"
                                                 "	varying vec2 v_ditherCoord;\n"
                                                 "	varying float v_z;\n";
 
@@ -742,20 +740,35 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 #define GTE_PACKET_DEPTH    ""
 #endif
 
+#ifdef __vita__
+// The UI's corners on whole pixels of the screen (`screen` = half its size, 0 = leave them). With several samples a pixel
+// is painted from its centre though only its edge is covered, and a picture's edges showed the texels next to it.
+#define GTE_SNAP_UNIFORM "	uniform vec2 screen;\n"
+#define GTE_SNAP_UI                                    \
+	"	if (a_depth > 65471.0 && screen.x > 0.0) {\n" \
+	"		gl_Position.xy = floor(gl_Position.xy * screen + 0.5) / screen;\n" \
+	"	}\n"
+#else
+#define GTE_SNAP_UNIFORM ""
+#define GTE_SNAP_UI      ""
+#endif
+
 #if defined(CTR_NATIVE) && CTR_NATIVE_VERTEX_DESNAP
 #define GTE_PERSPECTIVE_CORRECTION                                                                     \
 	"	vec2 desnapFrac = mod(a_extra.zw, 256.0) * (1.0 / 256.0);\n"                                        \
-	"	gl_Position = Projection * vec4(a_position.xy + desnapFrac, 0.0, 1.0);\n" GTE_PACKET_DEPTH
+	"	gl_Position = Projection * vec4(a_position.xy + desnapFrac, 0.0, 1.0);\n" GTE_PACKET_DEPTH GTE_SNAP_UI
 #else
-#define GTE_PERSPECTIVE_CORRECTION "	gl_Position = Projection * vec4(a_position.xy, 0.0, 1.0);\n" GTE_PACKET_DEPTH
+#define GTE_PERSPECTIVE_CORRECTION "	gl_Position = Projection * vec4(a_position.xy, 0.0, 1.0);\n" GTE_PACKET_DEPTH GTE_SNAP_UI
 #endif
+
+#define GTE_WORD_UV "		v_uv = (v_texcoord.xy * vec2(TEXEL_WORDS, 1.0) + v_page_clut.xy) * vec2(1.0 / 1024.0, 1.0 / 512.0);\n"
 
 #define GTE_VERTEX_SHADER                                                                                          \
 	"	attribute vec4 a_position;\n"                                                                                \
 	"	attribute vec4 a_texcoord; // uv, color multiplier, dither\n"                                                \
 	"	attribute vec4 a_color;\n"                                                                                   \
 	"	attribute vec4 a_extra; // texcoord.xy ofs, unused.xy\n"                                                     \
-	GTE_DEPTH_ATTRIBUTE                                                                                           \
+	GTE_DEPTH_ATTRIBUTE GTE_SNAP_UNIFORM                                                                          \
 	"	uniform mat4 Projection;\n"                                                                                  \
 	"	const vec2 c_UVFudge = vec2(0.00025, 0.00025);\n"                                                            \
 	"	void main() {\n"                                                                                             \
@@ -769,7 +782,7 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 	"		v_page_clut.z = fract(a_position.w / 64.0);\n"                                                              \
 	"		v_page_clut.w = floor(a_position.w / 64.0) / 512.0;\n"                                                      \
 	"		v_page_clut.xy += c_UVFudge;\n"                                                                             \
-	"		v_page_clut.zw += c_UVFudge;\n" GTE_PERSPECTIVE_CORRECTION "		v_z = (gl_Position.z - 40.0) * 0.005;\n" \
+	"		v_page_clut.zw += c_UVFudge;\n" GTE_WORD_UV GTE_PERSPECTIVE_CORRECTION "		v_z = (gl_Position.z - 40.0) * 0.005;\n" \
 	"	}\n"
 
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
@@ -806,7 +819,7 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 	"		v_page_clut.y = floor(a_extra.x / 16.0) * 256.0;\n"                                             \
 	"		v_page_clut.z = fract(a_extra.y / 64.0);\n"                                                     \
 	"		v_page_clut.w = floor(a_extra.y / 64.0) / 512.0;\n"                                             \
-	"		v_page_clut += vec4(c_UVFudge, c_UVFudge);\n"                                                   \
+	"		v_page_clut += vec4(c_UVFudge, c_UVFudge);\n" GTE_WORD_UV                                       \
 	"		v_z = 0.0;\n"                                                                                   \
 	"	}\n"
 #endif
@@ -899,6 +912,9 @@ internal const char *NativeRenderer_ShaderFromFile(const char *source, int index
 }
 #endif
 
+// Of the PSX shader being compiled: its TexFormat, and whether it is for resident geometry (none of which is dithered).
+global_variable int s_compileFormat, s_compileTrack;
+
 internal ShaderID NativeRenderer_Shader_Compile(const char *source, const char *psxVertexShader)
 {
 	const bool isPsxShader = psxVertexShader != NULL;
@@ -927,6 +943,13 @@ internal ShaderID NativeRenderer_Shader_Compile(const char *source, const char *
 	extra_vs_defines[0] = 0;
 	extra_fs_defines[0] = 0;
 
+	if (isPsxShader)
+	{
+		static const char *const words[] = {"#define TEXEL_WORDS 0.25\n", "#define TEXEL_WORDS 0.5\n", "#define TEXEL_WORDS 1.0\n", "#define TEXEL_WORDS 1.0\n"};
+
+		strcat(extra_vs_defines, words[s_compileFormat]);
+		strcat(extra_fs_defines, words[s_compileFormat]);
+	}
 	strcat(extra_vs_defines, "#define VERTEX\n");
 	strcat(extra_fs_defines, "#define FRAGMENT\n");
 	if (g_cfg_bilinearFiltering)
@@ -948,7 +971,7 @@ internal ShaderID NativeRenderer_Shader_Compile(const char *source, const char *
 	}
 #endif
 	const char *vs_list_psx[] = {GLSL_HEADER_VERT, extra_vs_defines, gpu_shader_common, psxVertexShader};
-	const char *fs_list_psx[] = {GLSL_HEADER_FRAG, extra_fs_defines, gpu_shader_common, GPU_DITHERING, source};
+	const char *fs_list_psx[] = {GLSL_HEADER_FRAG, extra_fs_defines, gpu_shader_common, !s_compileTrack ? GPU_DITHERING : "	#define dither(color) (color)\n", source};
 	const char *vs_list_src[] = {
 	    GLSL_HEADER_VERT,
 	    extra_vs_defines,
@@ -1072,6 +1095,8 @@ internal TextureID NativeRenderer_CreateRGBATexture(int width, int height, u8 *d
 
 internal void NativeRenderer_CompilePSXShader(GTEShader *sh, const char *source, const char *vertexShader)
 {
+	s_compileFormat = (int)((sh - &s_gteShaders[0][0][0]) % 4);
+	s_compileTrack = sh >= &s_gteShaders[1][0][0];
 	sh->shader = NativeRenderer_Shader_Compile(source, vertexShader);
 
 	sh->bilinearFilterLoc = glGetUniformLocation(sh->shader, "bilinearFilter");
@@ -1083,6 +1108,7 @@ internal void NativeRenderer_CompilePSXShader(GTEShader *sh, const char *source,
 	sh->psxDrawMaskSetLoc = glGetUniformLocation(sh->shader, "psxDrawMaskSet");
 	sh->psxTextureOutputStpLoc = glGetUniformLocation(sh->shader, "psxTextureOutputStp");
 	sh->psxBlendLoc = glGetUniformLocation(sh->shader, "psxBlend");
+	sh->screenLoc = glGetUniformLocation(sh->shader, "screen");
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 	sh->cameraLoc[0] = glGetUniformLocation(sh->shader, "cameraX");
 	sh->cameraLoc[1] = glGetUniformLocation(sh->shader, "cameraY");
@@ -1461,6 +1487,7 @@ void NativeRenderer_SetTexture(TextureID texture, TexFormat texFormat)
 	u_psxDrawMaskSetLoc = sh->psxDrawMaskSetLoc;
 	u_psxTextureOutputStpLoc = sh->psxTextureOutputStpLoc;
 	s_psxBlendLoc = sh->psxBlendLoc;
+	s_screenLoc = sh->screenLoc;
 
 	if (g_dbg_texturelessMode)
 	{
@@ -1914,6 +1941,10 @@ void NativeRenderer_SetOffscreenState(const RECT16 *offscreenRect, const DISPENV
 	{
 		// setup render target viewport
 		NativeRenderer_Ortho2D(0, offscreenRect->w, offscreenRect->h, 0, -1.0f, 1.0f);
+		if (s_screenLoc >= 0)
+		{
+			glUniform2f(s_screenLoc, 0.0f, 0.0f);
+		}
 	}
 	else
 	{
@@ -1921,6 +1952,10 @@ void NativeRenderer_SetOffscreenState(const RECT16 *offscreenRect, const DISPENV
 		const int displayW = displayEnv->disp.w > 0 ? displayEnv->disp.w : 1;
 		const int displayH = displayEnv->disp.h > 0 ? displayEnv->disp.h : 1;
 		NativeRenderer_Ortho2D(0, displayW, displayH, 0, -1.0f, 1.0f);
+		if (s_screenLoc >= 0)
+		{
+			glUniform2f(s_screenLoc, (float)s_presentViewport.w * 0.5f, (float)s_presentViewport.h * 0.5f);
+		}
 	}
 
 	if (enable && s_previousOffscreenState && sameOffscreenRect)
