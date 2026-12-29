@@ -696,10 +696,19 @@ global_variable GLint s_screenLoc = -1;
 	    "		" FRAG_OUT ".a = (psxDrawMaskSet != 0 || (psxTextureOutputStp != 0 && sampledStp >= 0.5)) ? 1.0 : 0.0;\n"                                     \
 	    "	}\n"
 
-global_variable const char *gpu_shader_common = "	varying vec4 v_texcoord;\n"
-                                                "	varying vec4 v_color;\n"
+// The Vita has four samples a pixel: a pixel with only a part of it covered is painted from there, not from its centre,
+// where the face's texels and colours no longer are.
+#ifdef __vita__
+#define PSX_VARYING "	centroid varying "
+#else
+#define PSX_VARYING "	varying "
+#endif
+
+// v_uv: where the texel's word is. Not worked out per pixel, so that the Vita reads it ahead.
+global_variable const char *gpu_shader_common = PSX_VARYING "vec4 v_texcoord;\n"
+                                                PSX_VARYING "vec4 v_color;\n"
                                                 "	varying vec4 v_page_clut;\n"
-                                                "	varying vec2 v_uv; // where the texel's word is: not worked out per pixel, the Vita reads it ahead\n"
+                                                PSX_VARYING "vec2 v_uv;\n"
                                                 "	varying vec2 v_ditherCoord;\n"
                                                 "	varying float v_z;\n";
 
