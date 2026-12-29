@@ -11,8 +11,10 @@ case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*)
         VERSION=${CTR_VERSION:-$(sh platform/n3ds/tools/version.sh)}
         # Several consoles only play together with the same commit on all of them.
+        # CTR_VERSION and CTR_BUILD_ID override them (a test against a console that has another build).
         ID=$(git rev-parse --short=12 HEAD)
         git diff --quiet HEAD || ID="$ID-dirty-$(date -u +%Y%m%d%H%M%S)"
+        ID=${CTR_BUILD_ID:-$ID}
         exec wsl.exe -e bash -lc 'cd "$(wslpath "$1")" && export CTR_VERSION="$2" CTR_BUILD_ID="$3" && shift 3 && exec ./build-vita.sh "$@"' \
             _ "$(cygpath -m "$PWD")" "$VERSION" "$ID" "$@"
         ;;

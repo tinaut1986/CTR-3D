@@ -38,6 +38,9 @@ global_variable int s_noShaders;
 #define glClear(...)           do { if (!s_noShaders) glClear(__VA_ARGS__); } while (0)
 #define glBlitFramebuffer(...) do { if (!s_noShaders) glBlitFramebuffer(__VA_ARGS__); } while (0)
 #define glUseProgram(...)      do { if (!s_noShaders) glUseProgram(__VA_ARGS__); } while (0)
+// Nor uploads: vitaGL only recycles their memory in the swap.
+#define glBufferData(...)      do { if (!s_noShaders) glBufferData(__VA_ARGS__); } while (0)
+#define glTexSubImage2D(...)   do { if (!s_noShaders) glTexSubImage2D(__VA_ARGS__); } while (0)
 #else
 #define FRAG_OUT "fragColor"
 #endif
