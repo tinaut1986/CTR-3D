@@ -45,3 +45,7 @@ gcc -O2 -w -DCTR_NATIVE -DBUILD=926 -DCTR_NATIVE_GTE_CAPTURE=1 -fno-short-enums 
 echo "== Resident model meshes vs the walk (working tree)"
 gcc -m32 -O2 -fno-pie -no-pie $defs -DCTR_NATIVE_MODEL_RENDERER=1 -D__3DS__ -I"$root/include" -I"$root" "$here/resident_main.c" -o "$work/resident"
 "$work/resident" 3000 ${CTR_DISC_IMAGE:+"$CTR_DISC_IMAGE"}
+
+echo "== Blocks of a decoded texture cell vs its texels (working tree)"
+gcc -O2 -w -I"$root/include" "$here/tex_blocks_test.c" -o "$work/blocks"
+"$work/blocks" 200000

@@ -7063,6 +7063,13 @@ unsigned int N3DS_ReadButtons(void)
 					g_dbg_resolveMemo ^= 1;
 					N3DS_DebugLog(g_dbg_resolveMemo ? "[CTR-3DS] resolve memo: ON" : "[CTR-3DS] resolve memo: OFF");
 				}
+				else if (strncmp(word, "skippass", 8) == 0)
+				{
+					extern int g_dbg_skipEmptyPass;
+
+					g_dbg_skipEmptyPass = (word[8] == ' ') ? (atoi(&word[9]) != 0) : !g_dbg_skipEmptyPass;
+					N3DS_DebugLog(g_dbg_skipEmptyPass ? "[CTR-3DS] skippass: ON (no triangles for an empty semi-transparency pass)" : "[CTR-3DS] skippass: OFF");
+				}
 				else if (strncmp(word, "smokedefer", 10) == 0)
 				{
 					extern int g_dbg_smokeDefer;
