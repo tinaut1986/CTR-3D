@@ -25,7 +25,7 @@ void UI_DrawNumWumpa(s16 posX, s16 posY, struct Driver *d)
 	struct GameTracker *gGT = sdata->gGT;
 	char message[UI_DRAWNUM_WUMPA_TEXT_BUFFER_SIZE];
 
-	if (gGT->numPlyrCurrGame <= UI_DRAWNUM_TEXT_PLAYER_MAX)
+	if (OwnView_Num() <= UI_DRAWNUM_TEXT_PLAYER_MAX)
 	{
 		DecalFont_DrawLine(&sdata->s_x[0], (int)posX, posY + UI_DRAWNUM_SMALL_X_OFFSET_Y, FONT_SMALL, ORANGE);
 

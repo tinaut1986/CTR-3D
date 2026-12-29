@@ -196,7 +196,8 @@ void RedBeaker_RenderRain(struct PushBuffer *pb, struct PrimMem *primMem, struct
 	scratch->colorTop = 0;
 	scratch->colorBottom = 0;
 
-	for (int playerIndex = 0; playerIndex < numPlyr; playerIndex++, pb++)
+	pb += OwnView_First(numPlyr);
+	for (int playerIndex = OwnView_First(numPlyr); playerIndex < OwnView_End(numPlyr); playerIndex++, pb++)
 	{
 		struct RainLocal *rainLocal;
 		u32 screenBounds;

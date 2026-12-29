@@ -37,6 +37,7 @@
 #include "platform/native_perf.h"
 #include "platform/native_replay_scheduler.h"
 #include "platform/native_savestate.h"
+#include "platform/native_mp_test.h"
 
 #ifndef __GNUC__
 #define __attribute__(x)
@@ -141,6 +142,7 @@
 // the frame recorder above). Whole body gated on CTR_NATIVE_BAKE_PARITY.
 #include "platform/native_bake_parity.c"
 #include "platform/native_savestate.c"
+#include "platform/native_mp_test.c"
 #include "platform/native_state.c"
 #include "platform/native_str.c"
 #include "platform/native_options.c"
@@ -351,6 +353,9 @@ int main(int argc, char *argv[])
 	// --offscreen-capture arms the dfe=0 split inventory + golden stream.
 	// No-op stub on 3DS.
 	NativeOffscreenCapture_ConfigureFromArgs(argc, argv);
+
+	// --mp-test: a multiplayer race with scripted pads (native_mp_test.c).
+	NativeMpTest_ConfigureFromArgs(argc, argv);
 
 #if defined(CTR_NATIVE_LOD_BIAS) && CTR_NATIVE_LOD_BIAS
 	// --lod-geo / --lod-tex start the run at a non-retail LOD distance, so a

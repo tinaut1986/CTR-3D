@@ -216,7 +216,7 @@ void UI_Map_GetIconPos(struct UIMap *map, int *posX, int *posY)
 		addY = -(*posX * map->iconSizeY * 2) / worldRangeX;
 	}
 
-	if (sdata->gGT->numPlyrCurrGame == 3)
+	if (OwnView_Num() == 3)
 	{
 		addX -= UI_MAP_3P_OFFSET_X;
 		addY += UI_MAP_3P_OFFSET_Y;
@@ -289,7 +289,7 @@ void UI_Map_DrawDrivers(struct UIMap *map, struct Thread *bucket, s16 *driverIco
 	struct GameTracker *gGT = sdata->gGT;
 
 	// if 2P or 4P
-	if ((gGT->numPlyrCurrGame & 1) == 0)
+	if ((OwnView_Num() & 1) == 0)
 	{
 		// quit, no map drawn
 		return;

@@ -164,6 +164,7 @@ u32 main(void)
 				}
 			}
 
+			Lockstep_RaceStart(gGT);
 			DropRain_Reset(gGT);
 			GAMEPROG_GetPtrHighScoreTrack();
 			MainInit_FinalizeInit(gGT);
@@ -395,6 +396,10 @@ u32 main(void)
 					return 0;
 				}
 				NativeSaveState_BeginFrame();
+				if (NativeMpTest_BeginFrame() != 0)
+				{
+					return 0;
+				}
 				gGT = sdata->gGT;
 				gGS = sdata->gGamepads;
 			}

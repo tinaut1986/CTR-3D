@@ -644,7 +644,7 @@ void DrawTires_Solid(struct Thread *thread, struct PrimMem *primMem, u8 numPlyr)
 			continue;
 		}
 
-		for (int playerIndex = 0; playerIndex < (int)(u8)numPlyr; playerIndex++)
+		for (int playerIndex = OwnView_First(numPlyr); playerIndex < OwnView_End(numPlyr); playerIndex++)
 		{
 			if (DrawTiresSolid_StagePlayer(&scratch, driver, inst, playerIndex, primMem, &primCount) == 0)
 			{
@@ -1212,7 +1212,7 @@ void DrawTires_Reflection(struct Thread *thread, struct PrimMem *primMem, u8 num
 			continue;
 		}
 
-		for (int playerIndex = 0; playerIndex < (int)(u8)numPlyr; playerIndex++)
+		for (int playerIndex = OwnView_First(numPlyr); playerIndex < OwnView_End(numPlyr); playerIndex++)
 		{
 			if (DrawTiresReflection_StagePlayer(&scratch, driver, inst, playerIndex, primMem, &primCount) == 0)
 			{

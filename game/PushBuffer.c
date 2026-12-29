@@ -1018,6 +1018,7 @@ void PushBuffer_FadeAllWindows()
 {
 	struct GameTracker *gGT = sdata->gGT;
 
+	// every player: the fade is a timer
 	for (int i = 0; i < gGT->numPlyrCurrGame; i++)
 	{
 		PushBuffer_FadeOneWindow(&gGT->pushBuffer[i]);

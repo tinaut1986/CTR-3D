@@ -54,14 +54,14 @@ void MainInit_VisMem(struct GameTracker *gGT)
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x8003b008-0x8003b0f0
 void MainInit_RainBuffer(struct GameTracker *gGT)
 {
-	u8 numPlyr = gGT->numPlyrCurrGame;
+	int numViews = OwnView_Num();
 
-	if (numPlyr == 0)
+	if (numViews == 0)
 	{
 		return;
 	}
 
-	for (int i = 0; i < numPlyr; i++)
+	for (int i = 0; i < gGT->numPlyrCurrGame; i++)
 	{
 		struct RainBuffer *dst = &gGT->rainBuffer[i];
 		const u32 *srcWords = (const u32 *)(const void *)&gGT->level1->rainBuffer;
@@ -75,12 +75,12 @@ void MainInit_RainBuffer(struct GameTracker *gGT)
 			dstWords[word + 3] = srcWords[word + 3];
 		}
 
-		dst->numParticles_curr /= numPlyr;
-		dst->numParticles_max = (s16)((u16)dst->numParticles_max / numPlyr);
+		dst->numParticles_curr /= numViews;
+		dst->numParticles_max = (s16)((u16)dst->numParticles_max / numViews);
 	}
 }
 
-static int MainInit_GetPrimMemSize(struct GameTracker *gGT)
+static int MainInit_GetPrimMemSize(struct GameTracker *gGT, int numPlyr)
 {
 	int levelID;
 
@@ -98,7 +98,7 @@ static int MainInit_GetPrimMemSize(struct GameTracker *gGT)
 
 	levelID = gGT->levelID;
 
-	switch (gGT->numPlyrCurrGame)
+	switch (numPlyr)
 	{
 	case 0:
 		return 0x25800;
@@ -146,7 +146,15 @@ static int MainInit_GetPrimMemSize(struct GameTracker *gGT)
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x8003b0f0-0x8003b2d4.
 void MainInit_PrimMem(struct GameTracker *gGT)
 {
-	int size = MainInit_GetPrimMemSize(gGT);
+	int size = MainInit_GetPrimMemSize(gGT, gGT->numPlyrCurrGame);
+
+	// one full-screen view needs what the level needs with one player
+	if (OwnView_Active())
+	{
+		int size1P = MainInit_GetPrimMemSize(gGT, 1);
+
+		size = (size1P > size) ? size1P : size;
+	}
 
 	if (size == 0)
 	{
@@ -479,7 +487,7 @@ void MainInit_FinalizeInit(struct GameTracker *gGT)
 	// if you are not in main menu
 	if ((gGT->gameMode1 & MAIN_MENU) == 0)
 	{
-		numPlyr = gGT->numPlyrCurrGame;
+		numPlyr = OwnView_Num();
 	}
 
 	// Initialize four PushBuffer, 4 main screens
@@ -576,7 +584,7 @@ void MainInit_FinalizeInit(struct GameTracker *gGT)
 	*(int *)&gGT->db[0].drawEnv.isbg = lev1->clearColorRGBA << 8;
 	*(int *)&gGT->db[1].drawEnv.isbg = lev1->clearColorRGBA << 8;
 
-	if ((gGT->numPlyrCurrGame == 1) && (lev1->clearColor[0].enable != 0) && (lev1->clearColor[1].enable != 0))
+	if ((OwnView_Num() == 1) && (lev1->clearColor[0].enable != 0) && (lev1->clearColor[1].enable != 0))
 	{
 		// set isbg of both DBs to false
 		gGT->db[0].drawEnv.isbg = 0;
@@ -607,7 +615,7 @@ void MainInit_FinalizeInit(struct GameTracker *gGT)
 	gGT->pushBuffer_UI.fadeFromBlack_desiredResult = 0x1000;
 	gGT->pushBuffer_UI.fade_step = 0x200;
 
-	numPlyr = gGT->numPlyrCurrGame;
+	numPlyr = OwnView_Num();
 
 	// stars
 	gGT->stars.numStars = (s16)(lev1->stars.numStars / numPlyr);

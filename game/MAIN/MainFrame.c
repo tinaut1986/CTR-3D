@@ -210,11 +210,19 @@ void MainFrame_ResetDB(struct GameTracker *gGT)
 	CTR_EmptyFunc_MainFrame_ResetDB();
 	DecalGlobal_EmptyFunc_MainFrame_ResetDB();
 
-	ClearOTagR((u32 *)otSwapchainDB, sdata->gGT->numPlyrCurrGame << 10 | 6);
+	ClearOTagR((u32 *)otSwapchainDB, OwnView_Num() << 10 | 6);
 
 	for (iVar4 = 0; iVar4 < sdata->gGT->numPlyrCurrGame; iVar4++)
 	{
-		gGT->pushBuffer[iVar4].ptrOT = (uint32_t *)((int)otSwapchainDB + (sdata->gGT->numPlyrCurrGame - iVar4 - 1) * 0x1000 + 0x18);
+		int block = sdata->gGT->numPlyrCurrGame - iVar4 - 1;
+
+		// One view: the drawn player takes the first block, the only one in
+		// the chain; whatever links into the others is never drawn.
+		if (OwnView_Active())
+		{
+			block = (iVar4 == g_ownView) ? 0 : 1;
+		}
+		gGT->pushBuffer[iVar4].ptrOT = (uint32_t *)((int)otSwapchainDB + block * 0x1000 + 0x18);
 	}
 
 	for (; iVar4 < 4; iVar4++)
@@ -354,6 +362,7 @@ void MainFrame_GameLogic(struct GameTracker *gGT, struct GamepadSystem *gGamepad
 		// before msInThisLEV and elapsedEventTime consume it.
 		NativeReplayScheduler_ConsumeFrameElapsedTimeMS(&gGT->elapsedTimeMS);
 #endif
+		gGT->elapsedTimeMS = Lockstep_ElapsedMS(gGT->elapsedTimeMS);
 		// 60fps: the 30 Hz world's clock (timer lag, accumulated elapsed).
 		Fps60_AfterTimerTick(gGT);
 		gGT->msInThisLEV += gGT->elapsedTimeMS;

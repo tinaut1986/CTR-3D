@@ -2144,6 +2144,13 @@ static void RenderBucket_AdvanceInstanceAnimWord(struct Instance *inst, int game
 		return;
 	}
 
+	// One view per console: what this console draws must not decide whether an
+	// animation moves on (RenderBucket_AdvanceAllAnims does it for everybody).
+	if (OwnView_Active())
+	{
+		return;
+	}
+
 	// NOTE(aalhendi): Retail tests `sp == s8`; caller `s8 = inst + player*0x88`.
 	if (playerIndex != 0)
 	{
@@ -2438,6 +2445,58 @@ static struct RenderBucketEntry *RenderBucket_QueueDraw(struct Instance *inst, s
 	return rbi + 1;
 }
 
+/*
+ * One view per console: move every looping animation on once a frame, seen or
+ * not. Retail does it while drawing, for what player 1 sees; animation frames
+ * are shared state, so here they cannot depend on the view.
+ */
+static void RenderBucket_AdvanceAnim(struct Instance *inst)
+{
+	struct ModelHeader *mh;
+	struct ModelAnim *anim;
+	int saved = g_ownView;
+	u32 flags;
+
+	if ((inst == NULL) || ((inst->flags & 0x30) == 0) || (inst->model == NULL) || (inst->model->headers == NULL))
+	{
+		return;
+	}
+
+	mh = &inst->model->headers[0];
+	if (mh->ptrAnimations == 0)
+	{
+		return;
+	}
+	anim = RenderBucket_GetAnim(inst, mh);
+	if ((anim == NULL) || (anim->numFrames == 0))
+	{
+		return;
+	}
+
+	flags = inst->flags;
+	g_ownView = -1;
+	RenderBucket_AdvanceInstanceAnimWord(inst, 0, 0, (anim->numFrames & 0x7fff) - 1, &flags);
+	g_ownView = saved;
+}
+
+void RenderBucket_AdvanceAllAnims(struct GameTracker *gGT)
+{
+	struct Level *level = gGT->level1;
+
+	for (struct Item *item = gGT->JitPools.instance.taken.first; item != NULL; item = item->next)
+	{
+		RenderBucket_AdvanceAnim((struct Instance *)item);
+	}
+
+	if ((level != NULL) && (level->ptrInstDefs != NULL))
+	{
+		for (int i = 0; i < (int)level->numInstances; i++)
+		{
+			RenderBucket_AdvanceAnim(level->ptrInstDefs[i].ptrInstance);
+		}
+	}
+}
+
 void *RenderBucket_QueueLevInstances(struct CameraDC *cDC, struct OTMem *otState, void *rbi, u32 lodMask, u8 numPlyr, int gameMode1)
 {
 	struct RenderBucketEntry *entry = (struct RenderBucketEntry *)rbi;
@@ -2457,7 +2516,7 @@ void *RenderBucket_QueueLevInstances(struct CameraDC *cDC, struct OTMem *otState
 		queueState.otEndMinusOne = otState->end - 1;
 	}
 
-	for (int player = count - 1; player >= 0; player--)
+	for (int player = OwnView_End(count) - 1; player >= OwnView_First(count); player--)
 	{
 		struct Instance **visInstSrc = cDC[player].visInstSrc;
 
@@ -2508,11 +2567,16 @@ void *RenderBucket_QueueNonLevInstances(struct Item *item, struct OTMem *otState
 		queueState.otEndMinusOne = otState->end - 1;
 	}
 
-	for (int player = count - 1; player >= 0; player--)
+	for (int player = OwnView_End(count) - 1; player >= OwnView_First(count); player--)
 	{
 		for (struct Item *curr = item; curr != 0; curr = curr->next)
 		{
-			entry = RenderBucket_QueueDraw((struct Instance *)curr, entry, player, lodMask, gameMode1, &queueState);
+			int index = OwnView_ActiveFor(count) ? OwnView_InstanceIndex((struct Instance *)curr) : player;
+
+			if (index >= 0)
+			{
+				entry = RenderBucket_QueueDraw((struct Instance *)curr, entry, index, lodMask, gameMode1, &queueState);
+			}
 		}
 	}
 
@@ -6204,14 +6268,15 @@ void RenderBucket_Execute(void *param_1, struct PrimMem *param_2)
 			 * fitted it back into the position slot every frame, where it sat half-hidden for the
 			 * whole results screen (owner-caught). From the finish on both draw where retail puts
 			 * them, on the top screen. */
-			if ((gGT != NULL) && (gGT->numPlyrCurrGame == 1) && (gGT->drivers[0] != NULL) &&
-			    ((gGT->drivers[0]->actionsFlagSet & ACTION_RACE_FINISHED) == 0))
+			const struct Driver *hudDriver = (gGT != NULL) ? gGT->drivers[OwnView_Index()] : NULL;
+
+			if ((hudDriver != NULL) && (OwnView_Num() == 1) && ((hudDriver->actionsFlagSet & ACTION_RACE_FINISHED) == 0))
 			{
-				if (entry->inst == gGT->drivers[0]->instBigNum)
+				if (entry->inst == hudDriver->instBigNum)
 				{
 					hudGroup = 1; /* position */
 				}
-				else if (entry->inst == gGT->drivers[0]->instFruitDisp)
+				else if (entry->inst == hudDriver->instFruitDisp)
 				{
 					hudGroup = 4; /* wumpa */
 				}

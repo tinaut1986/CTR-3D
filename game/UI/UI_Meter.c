@@ -291,7 +291,7 @@ void UI_DrawSlideMeter(s16 posX, s16 posY, struct Driver *driver)
 {
 	const struct GameTracker *gGT = sdata->gGT;
 	const int barWidth = UI_SLIDE_METER_BAR_W;
-	int barHeight = gGT->numPlyrCurrGame >= UI_SLIDE_METER_SPLIT_PLAYER_COUNT ? UI_SLIDE_METER_BAR_H_SPLIT : UI_SLIDE_METER_BAR_H_FULL;
+	int barHeight = OwnView_Num() >= UI_SLIDE_METER_SPLIT_PLAYER_COUNT ? UI_SLIDE_METER_BAR_H_SPLIT : UI_SLIDE_METER_BAR_H_FULL;
 
 	int meterLength = 0;
 	if (driver->turbo_MeterRoomLeft != 0)
@@ -375,13 +375,13 @@ void UI_DrawReservesMeter(s16 posX, s16 posY, struct Driver *driver)
 	const int barHeight = UI_RESERVES_METER_BAR_H;
 
 	// posY is the slide bar's bottom edge (its box spans upward from here)
-	if (gGT->numPlyrCurrGame < 2)
+	if (OwnView_Num() < 2)
 	{
 		posY = (s16)(posY + UI_RESERVES_METER_GAP + barHeight);
 	}
 	else
 	{
-		int slideHeight = gGT->numPlyrCurrGame >= UI_SLIDE_METER_SPLIT_PLAYER_COUNT ? UI_SLIDE_METER_BAR_H_SPLIT : UI_SLIDE_METER_BAR_H_FULL;
+		int slideHeight = OwnView_Num() >= UI_SLIDE_METER_SPLIT_PLAYER_COUNT ? UI_SLIDE_METER_BAR_H_SPLIT : UI_SLIDE_METER_BAR_H_FULL;
 
 		posY = (s16)(posY - slideHeight - UI_RESERVES_METER_GAP);
 	}

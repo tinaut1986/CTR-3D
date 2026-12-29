@@ -134,7 +134,7 @@ void UI_DrawRankedDrivers(void)
 	u32 damageColor;
 
 	struct GameTracker *gGT = sdata->gGT;
-	int numPlyr = gGT->numPlyrCurrGame;
+	int numPlyr = OwnView_Num();
 
 	if (numPlyr == 1)
 	{
@@ -188,7 +188,7 @@ void UI_DrawRankedDrivers(void)
 		if (!IS_BOSS_RACE(gGT->gameMode1) && NativeUiHud_ExtrasWanted())
 		{
 			int rows = 0;
-			int playerRank = (gGT->drivers[0] != 0) ? (int)gGT->drivers[0]->driverRank : -1;
+			int playerRank = (gGT->drivers[OwnView_Index()] != 0) ? (int)gGT->drivers[OwnView_Index()]->driverRank : -1;
 
 			for (driverIndex = 0; driverIndex < UI_RANK_DRIVER_COUNT; driverIndex++)
 			{

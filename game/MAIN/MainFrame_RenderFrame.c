@@ -88,9 +88,9 @@ void MainFrame_RenderFrame(struct GameTracker *gGT, struct GamepadSystem *gGamep
 		/* Before anything of the HUD is built: is this frame's bottom screen a
 		 * full one or its last picture plus the clock (platform/native_gpu.c)? */
 		extern void NativeUiHud_PlanFrame(int raceHud);
-		const struct Driver *hudDriver = gGT->drivers[0];
+		const struct Driver *hudDriver = gGT->drivers[OwnView_Index()];
 
-		NativeUiHud_PlanFrame((gGT->numPlyrCurrGame == 1) && (hudDriver != NULL) && ((gGT->hudFlags & HUD_FLAG_RACE_HUD) != 0) &&
+		NativeUiHud_PlanFrame((OwnView_Num() == 1) && (hudDriver != NULL) && ((gGT->hudFlags & HUD_FLAG_RACE_HUD) != 0) &&
 		                      ((gGT->gameMode1 & (ADVENTURE_ARENA | END_OF_RACE | MAIN_MENU | GAME_CUTSCENE)) == 0) &&
 		                      ((hudDriver->actionsFlagSet & ACTION_RACE_FINISHED) == 0) && (sdata->Loading.stage == LOAD_IDLE));
 	}
@@ -163,10 +163,10 @@ void MainFrame_RenderFrame(struct GameTracker *gGT, struct GamepadSystem *gGamep
 		// NOTE(aalhendi): ASM-verified NTSC-U 926 subrange 0x800364f8-0x80036538.
 		if (((gGT->renderFlags & RENDER_FLAG_STARS) != 0) && (gGT->stars.numStars != 0))
 		{
-			RenderStars(&gGT->pushBuffer[0], &gGT->backBuffer->primMem, &gGT->stars, gGT->numPlyrCurrGame);
+			RenderStars(&gGT->pushBuffer[OwnView_Index()], &gGT->backBuffer->primMem, &gGT->stars, OwnView_Num());
 		}
 
-		if (((gGT->renderFlags & RENDER_FLAG_MULTIPLAYER_DECALS) != 0) && (gGT->numPlyrCurrGame > 1))
+		if (((gGT->renderFlags & RENDER_FLAG_MULTIPLAYER_DECALS) != 0) && (OwnView_Num() > 1))
 		{
 			DecalMP_01(gGT);
 		}
@@ -212,7 +212,7 @@ void MainFrame_RenderFrame(struct GameTracker *gGT, struct GamepadSystem *gGamep
 
 	CTR_DEBUG_ABLATE(gCtrDebugSkipEffects)
 	{
-		if (((gGT->renderFlags & RENDER_FLAG_MULTIPLAYER_DECALS) != 0) && (gGT->numPlyrCurrGame > 1))
+		if (((gGT->renderFlags & RENDER_FLAG_MULTIPLAYER_DECALS) != 0) && (OwnView_Num() > 1))
 		{
 			DecalMP_02(gGT);
 		}
@@ -265,12 +265,12 @@ void MainFrame_RenderFrame(struct GameTracker *gGT, struct GamepadSystem *gGamep
 		MAINFRAME_LOG_CHECKPOINT("POST_LEVEL");
 		RenderDispEnv_World(gGT); // == RenderDispEnv_World ==
 
-		if (((gGT->hudFlags & HUD_FLAG_RACE_HUD) != 0) && (gGT->numPlyrCurrGame > 1))
+		if (((gGT->hudFlags & HUD_FLAG_RACE_HUD) != 0) && (OwnView_Num() > 1))
 		{
 			UI_RenderFrame_Wumpa3D_2P3P4P(gGT);
 		}
 
-		if (((gGT->renderFlags & RENDER_FLAG_MULTIPLAYER_DECALS) != 0) && (gGT->numPlyrCurrGame > 1))
+		if (((gGT->renderFlags & RENDER_FLAG_MULTIPLAYER_DECALS) != 0) && (OwnView_Num() > 1))
 		{
 			DecalMP_03(gGT);
 		}
@@ -596,10 +596,10 @@ void RainLogic(struct GameTracker *gGT)
 			// Rain-density dial: identity on PC and at full density, so this is
 			// byte-unchanged until the 3DS 'rainscale' knob is turned down.
 			extern s32 NativeWeather_ScaleRainParticles(s32 count);
-			gGT->rainBuffer[i].numParticles_max = NativeWeather_ScaleRainParticles((camQB->weather_intensity << 2) / numPlyrCurrGame);
+			gGT->rainBuffer[i].numParticles_max = NativeWeather_ScaleRainParticles((camQB->weather_intensity << 2) / OwnView_Num());
 		}
 
-		gGT->rainBuffer[i].vanishRate = (camQB->weather_vanishRate << 2) / numPlyrCurrGame;
+		gGT->rainBuffer[i].vanishRate = (camQB->weather_vanishRate << 2) / OwnView_Num();
 	}
 }
 
@@ -620,7 +620,8 @@ void MenuHighlight()
 
 void RenderAllWeather(struct GameTracker *gGT)
 {
-	int numPlyrCurrGame = gGT->numPlyrCurrGame;
+	int numPlyrCurrGame = OwnView_Num();
+	int view = OwnView_Index();
 
 	// only if rain is enabled
 	if ((gGT->renderFlags & RENDER_FLAG_RAIN) == 0)
@@ -636,7 +637,7 @@ void RenderAllWeather(struct GameTracker *gGT)
 	}
 
 	// 60fps: the drops move on 30 Hz-world frames only (nonzero = draw, no update).
-	RenderWeather(&gGT->pushBuffer[0], &gGT->backBuffer->primMem, &gGT->rainBuffer[0], numPlyrCurrGame, (gGT->gameMode1 & PAUSE_ALL) | (g_fps60Full ? 0 : 1));
+	RenderWeather(&gGT->pushBuffer[view], &gGT->backBuffer->primMem, &gGT->rainBuffer[view], numPlyrCurrGame, (gGT->gameMode1 & PAUSE_ALL) | (g_fps60Full ? 0 : 1));
 }
 
 void RenderAllConfetti(struct GameTracker *gGT)
@@ -671,7 +672,7 @@ void RenderAllHUD(struct GameTracker *gGT)
 	gameMode1 = gGT->gameMode1;
 
 	// if drawing intro-race title bars
-	if ((gGT->numPlyrCurrGame == 1) && ((hudFlags & HUD_FLAG_INTRO_RACE_TITLE_BARS) != 0) && ((gameMode1 & START_OF_RACE) != 0))
+	if ((OwnView_Num() == 1) && ((hudFlags & HUD_FLAG_INTRO_RACE_TITLE_BARS) != 0) && ((gameMode1 & START_OF_RACE) != 0))
 	{
 		UI_RaceStart_IntroText1P();
 	}
@@ -841,7 +842,7 @@ void RenderAllBeakerRain(struct GameTracker *gGT)
 	}
 
 	// only for 1P/2P
-	if (numPlyrCurrGame > 2)
+	if (OwnView_Num() > 2)
 	{
 		return;
 	}
@@ -872,7 +873,12 @@ void RenderBucket_QueueAllInstances(struct GameTracker *gGT)
 		return;
 	}
 
-	lod = numPlyrCurrGame - 1;
+	if (OwnView_Active() && ((gGT->gameMode1 & PAUSE_ALL) == 0))
+	{
+		RenderBucket_AdvanceAllAnims(gGT);
+	}
+
+	lod = OwnView_Num() - 1;
 	if ((gGT->gameMode1 & RELIC_RACE) != 0)
 	{
 		lod |= 4;
@@ -935,7 +941,7 @@ void RenderAllNormalParticles(struct GameTracker *gGT)
 	GTECapture_BeginFixedDepthShift(2);
 #endif
 
-	for (i = 0; i < gGT->numPlyrCurrGame; i++)
+	for (i = OwnView_First(gGT->numPlyrCurrGame); i < OwnView_End(gGT->numPlyrCurrGame); i++)
 	{
 		Particle_RenderList(&gGT->pushBuffer[i], gGT->particleList_ordinary);
 	}
@@ -949,7 +955,7 @@ void RenderDispEnv_World(struct GameTracker *gGT)
 {
 	int i;
 	struct PushBuffer *pb;
-	for (i = 0; i < gGT->numPlyrCurrGame; i++)
+	for (i = OwnView_First(gGT->numPlyrCurrGame); i < OwnView_End(gGT->numPlyrCurrGame); i++)
 	{
 		pb = &gGT->pushBuffer[i];
 		PushBuffer_SetDrawEnv_Normal(&pb->ptrOT[0x3ff], pb, gGT->backBuffer, 0, 0);
@@ -997,7 +1003,7 @@ void RenderAllFlag0x40(struct GameTracker *gGT)
 	 */
 	GTECapture_BeginFixedDepthShift(2);
 #endif
-	for (i = 0; i < gGT->numPlyrCurrGame; i++)
+	for (i = OwnView_First(gGT->numPlyrCurrGame); i < OwnView_End(gGT->numPlyrCurrGame); i++)
 	{
 		pb = &gGT->pushBuffer[i];
 		VehGroundSkids_Main(gGT->threadBuckets[PLAYER].thread, pb);
@@ -1140,7 +1146,7 @@ void RenderAllHeatParticles(struct GameTracker *gGT)
 	}
 
 	MAINFRAME_PERF_BEGIN(NATIVE_PERF_BUCKET_TORCH_MAIN);
-	Torch_Main(gGT->particleList_heatWarp, &gGT->pushBuffer[0], &gGT->backBuffer->primMem, gGT->numPlyrCurrGame, gGT->swapchainIndex * 0x128);
+	Torch_Main(gGT->particleList_heatWarp, &gGT->pushBuffer[OwnView_Index()], &gGT->backBuffer->primMem, OwnView_Num(), gGT->swapchainIndex * 0x128);
 	MAINFRAME_PERF_END(NATIVE_PERF_BUCKET_TORCH_MAIN);
 }
 
@@ -1333,10 +1339,14 @@ void RenderAllLevelGeometry(struct GameTracker *gGT, struct Level *level1, struc
 	}
 #endif
 
-	numPlyrCurrGame = gGT->numPlyrCurrGame;
+	numPlyrCurrGame = OwnView_Num();
 
 	if (numPlyrCurrGame == 1)
 	{
+		const int view = OwnView_Index();
+
+		// The lists of the first player whoever is drawn: the one-view overlay
+		// writes its overflow quads to that player's buffer.
 		CTR_ClearRenderLists_1P2P(gGT, 1);
 
 		// === Temporary 60FPS macros ===
@@ -1348,19 +1358,19 @@ void RenderAllLevelGeometry(struct GameTracker *gGT, struct Level *level1, struc
 		if ((level1->configFlags & 4) == 0)
 		{
 			// assume OVert (no primitives generated here)
-			AnimateWater1P(Fps60_Timer30(), level1->numWaterVertices, level1->ptr_water, level1->ptr_tex_waterEnvMap, gGT->visMem1->visOVertList[0]);
+			AnimateWater1P(Fps60_Timer30(), level1->numWaterVertices, level1->ptr_water, level1->ptr_tex_waterEnvMap, gGT->visMem1->visOVertList[view]);
 		}
 
 		// if SCVert
 		else
 		{
 			// draw SCVert (no primitives generated here
-			AnimateQuad(Fps60_Timer30() << 7, level1->numSCVert, level1->ptrSCVert, gGT->visMem1->visSCVertList[0]);
+			AnimateQuad(Fps60_Timer30() << 7, level1->numSCVert, level1->ptrSCVert, gGT->visMem1->visSCVertList[view]);
 		}
 		MAINFRAME_PERF_END(NATIVE_PERF_BUCKET_LEVEL_ANIMATE);
 
-		// camera of player 1
-		pushBuffer = &gGT->pushBuffer[0];
+		// camera of player 1 (of the drawn player, one per console)
+		pushBuffer = &gGT->pushBuffer[view];
 		scratch = CTR_SCRATCHPAD_PTR(struct MainRenderLevelGeometryScratch, 0);
 
 		if (
@@ -1430,8 +1440,8 @@ void RenderAllLevelGeometry(struct GameTracker *gGT, struct Level *level1, struc
 		RenderLists_PreInit();
 		gGT->bspLeafsDrawn = 0;
 
-		gGT->bspLeafsDrawn += RenderLists_Init1P2P(ptr_mesh_info->bspRoot, gGT->visMem1->visLeafList[0], pushBuffer, (u32)&gGT->LevRenderLists[0],
-		                                           gGT->visMem1->bspList[0], numPlyrCurrGame);
+		gGT->bspLeafsDrawn += RenderLists_Init1P2P(ptr_mesh_info->bspRoot, gGT->visMem1->visLeafList[view], pushBuffer, (u32)&gGT->LevRenderLists[0],
+		                                           gGT->visMem1->bspList[view], numPlyrCurrGame);
 		MAINFRAME_PERF_END(NATIVE_PERF_BUCKET_LEVEL_RENDERLISTS);
 
 #if defined(CTR_NATIVE) && defined(CTR_NATIVE_TRACK_RENDERER) && CTR_NATIVE_TRACK_RENDERER
@@ -1493,21 +1503,17 @@ void RenderAllLevelGeometry(struct GameTracker *gGT, struct Level *level1, struc
 
 		if (!skipRetailTrackDraw)
 		{
-			DrawLevelOvr1P(&gGT->LevRenderLists[0], pushBuffer, (struct BSP *)ptr_mesh_info, &gGT->backBuffer->primMem, gGT->visMem1->visFaceList[0],
+			DrawLevelOvr1P(&gGT->LevRenderLists[0], pushBuffer, (struct BSP *)ptr_mesh_info, &gGT->backBuffer->primMem, gGT->visMem1->visFaceList[view],
 			               level1->ptr_tex_waterEnvMap); // waterEnvMap?
 		}
 
 		MAINFRAME_PERF_BEGIN(NATIVE_PERF_BUCKET_LEVEL_SKY);
 		DrawSky_Full(level1->ptr_skybox, pushBuffer, &gGT->backBuffer->primMem);
 
-		// skybox gradient
-		if ((level1->configFlags & 1) != 0)
+		// skybox gradient (multiplayer level files always have it: see 2P-4P below)
+		if (((level1->configFlags & 1) != 0) || OwnView_Active())
 		{
-			for (i = 0; i < numPlyrCurrGame; i++)
-			{
-				pushBuffer = &gGT->pushBuffer[i];
-				CAM_SkyboxGlow(&level1->glowGradient[0], pushBuffer, &gGT->backBuffer->primMem, &pushBuffer->ptrOT[0x3ff]);
-			}
+			CAM_SkyboxGlow(&level1->glowGradient[0], pushBuffer, &gGT->backBuffer->primMem, &pushBuffer->ptrOT[0x3ff]);
 		}
 		MAINFRAME_PERF_END(NATIVE_PERF_BUCKET_LEVEL_SKY);
 
@@ -1610,7 +1616,7 @@ void WindowBoxLines(struct GameTracker *gGT)
 	{
 		return;
 	}
-	if (gGT->numPlyrCurrGame < 3)
+	if (OwnView_Num() < 3)
 	{
 		return;
 	}
@@ -1639,7 +1645,7 @@ void WindowDivsionLines(struct GameTracker *gGT)
 	POLY_F4 *p;
 	int numPlyrCurrGame;
 
-	numPlyrCurrGame = gGT->numPlyrCurrGame;
+	numPlyrCurrGame = OwnView_Num();
 
 	// horizontal bar
 	if (numPlyrCurrGame > 1)
@@ -1894,7 +1900,7 @@ void RenderSubmit(struct GameTracker *gGT)
 	gGT->frontBuffer = &gGT->db[1 - gGT->swapchainIndex];
 #endif
 
-	void *ot = &gGT->pushBuffer[0].ptrOT[0x3ff];
+	void *ot = &gGT->pushBuffer[OwnView_Index()].ptrOT[0x3ff];
 
 #if defined(CTR_NATIVE)
 	// 3DS FRAME SKIP: a frame that is behind its deadline is built (the logic

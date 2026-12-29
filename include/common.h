@@ -13,6 +13,8 @@
 
 #include <game_layouts.h>
 #include <ctr_fps60.h>
+#include <ctr_own_view.h>
+#include <ctr_lockstep.h>
 
 #if defined(CTR_NATIVE)
 #include <platform.h>
