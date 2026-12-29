@@ -41,6 +41,7 @@ extern struct SData *sdata;
 
 int LOAD_IsOpen_Podiums(void);
 int Platform_LastFrameVBlanks(void);
+extern int g_lockstep;
 
 #include "../../../../include/ctr_fps60.h"
 #endif
