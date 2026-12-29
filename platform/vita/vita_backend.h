@@ -25,6 +25,9 @@ int Vita_GlInit(void);
 /* Whether the console has the shader compiler that vitaGL needs. */
 int Vita_HasShaderCompiler(void);
 void Vita_GlSwap(void);
+/* Texture `to` becomes the memory of texture `from`, two bytes a texel, read as 5 bits a colour and 1 of alpha. Leaves
+ * `to` bound. To repeat when `from` is given other memory. */
+void Vita_GlShareAsColours(unsigned int from, unsigned int to);
 /* The log's file, written by a thread of its own. LogLine waits for the card only with `urgent`; 0 = no thread. */
 int Vita_LogOpen(const char *path);
 int Vita_LogLine(const char *text, int urgent);

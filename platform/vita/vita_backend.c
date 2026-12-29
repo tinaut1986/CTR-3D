@@ -228,6 +228,27 @@ int Vita_HasShaderCompiler(void)
 	return (sceIoGetstat(paths[0], &info) >= 0) || (sceIoGetstat(paths[1], &info) >= 0);
 }
 
+void Vita_GlShareAsColours(unsigned int from, unsigned int to)
+{
+	static const unsigned int blank;
+	SceGxmTexture *texture;
+	SceGxmTexture shared;
+
+	glBindTexture(GL_TEXTURE_2D, from);
+	shared = *vglGetGxmTexture(GL_TEXTURE_2D);
+	sceGxmTextureSetFormat(&shared, SCE_GXM_TEXTURE_FORMAT_U1U5U5U5_ABGR);
+
+	glBindTexture(GL_TEXTURE_2D, to);
+	texture = vglGetGxmTexture(GL_TEXTURE_2D);
+	if ((texture == NULL) || (sceGxmTextureGetWidth(texture) != sceGxmTextureGetWidth(&shared)))
+	{
+		/* vitaGL's own memory for it: only so that it counts as a texture. */
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &blank);
+		texture = vglGetGxmTexture(GL_TEXTURE_2D);
+	}
+	*texture = shared;
+}
+
 void Vita_GlSwap(void)
 {
 	vglSwapBuffers(GL_FALSE);
