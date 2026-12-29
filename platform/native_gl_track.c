@@ -6,7 +6,7 @@
  * is no atlas: the fragment shaders of the packets sample PS1 VRAM, so a vertex carries its texture page and palette
  * and the leaves on screen go out in one draw per texture format and blend mode.
  *
- * Packets keep their order; the depth buffer sorts them against the track. Both use the 3DS' axis: B / view.z, with
+ * Packets keep their order; the depth buffer sorts them against the track. Both use the 3DS' axis: 32 / view.z, with
  * the UI in front of everything (NativeRenderer's packet vertex shader).
  */
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
@@ -43,6 +43,7 @@ global_variable struct
 	u32 keyFirst[GLTRACK_KEYS], keyCount[GLTRACK_KEYS];
 	float qx[4], qy[4], qw[4], h;
 	int opaquePending, blendPending; /* still to draw in this walk */
+	int modelsPending;               /* with see-through faces */
 } s_glTrack;
 
 internal const struct NativeTrackAtlasRect *GlTrack_Rect(u16 texRef)
@@ -272,6 +273,7 @@ internal void GlTrack_Unbind(void)
 /* One key of this frame's indices. pass: PS1 semi-transparency is per texel, 1 = the opaque ones, 2 = the blended. */
 internal void GlTrack_Draw(int key, int pass)
 {
+	static const float s_noFade[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 	const TexFormat format = (key == GLTRACK_UNTEXTURED) ? TF_32_BIT_RGBA : (TexFormat)(key / 4);
 
 	if (s_glTrack.keyCount[key] == 0)
@@ -279,7 +281,7 @@ internal void GlTrack_Draw(int key, int pass)
 		return;
 	}
 	NativeRenderer_SetTexture((key == GLTRACK_UNTEXTURED) ? NativeRenderer_GetWhiteTexture() : NativeRenderer_GetVRAMTexture(), format);
-	NativeRenderer_SetTrackCamera(s_glTrack.qx, s_glTrack.qy, s_glTrack.qw, s_glTrack.h, GLTRACK_TIE);
+	NativeRenderer_SetTrackCamera(s_glTrack.qx, s_glTrack.qy, s_glTrack.qw, s_glTrack.h, GLTRACK_TIE, 0, 0.0f, s_noFade);
 	NativeRenderer_SetPSXDrawMaskSet(0);
 	NativeRenderer_SetPSXTextureOutputSTP(key != GLTRACK_UNTEXTURED);
 	NativeRenderer_SetOffscreenState(&activeDrawEnv.clip, &activeDispEnv, 0);
@@ -370,7 +372,7 @@ void NativeGlTrack_BeginWalk(void)
 	s_glTrack.blendPending = 0;
 }
 
-/* Everything opaque. Not at the start of the walk: the packets that clear the screen run while it is parsed. */
+/* Everything opaque, the models' too. Not at the start of the walk: the packets that clear the screen run while it is parsed. */
 void NativeGlTrack_DrawOpaque(void)
 {
 	int key;
@@ -380,9 +382,14 @@ void NativeGlTrack_DrawOpaque(void)
 		return;
 	}
 	s_glTrack.opaquePending = 0;
+	s_glTrack.modelsPending = NativeGlModel_Count() != 0;
 	if (!GlTrack_Prepare())
 	{
-		return;
+		memset(s_glTrack.keyCount, 0, sizeof(s_glTrack.keyCount));
+		if (!s_glTrack.modelsPending)
+		{
+			return;
+		}
 	}
 	NativePerf_BeginScope(NATIVE_PERF_BUCKET_NATIVE_TRACK_DRAW);
 	NativeRenderer_BeginResidentDepth();
@@ -397,11 +404,16 @@ void NativeGlTrack_DrawOpaque(void)
 		GlTrack_Draw(key, blended ? 1 : 0);
 		s_glTrack.blendPending |= blended && (s_glTrack.keyCount[key] != 0);
 	}
+	if (s_glTrack.modelsPending)
+	{
+		s_glTrack.modelsPending = NativeGlModel_Draw(0);
+		s_glTrack.blendPending |= s_glTrack.modelsPending;
+	}
 	GlTrack_Unbind();
 	NativePerf_EndScope(NATIVE_PERF_BUCKET_NATIVE_TRACK_DRAW);
 }
 
-/* Its water, falls and glass: over the sky, under the first see-through packet. Once per walk. */
+/* Its water, falls and glass, and the models': over the sky, under the first see-through packet. Once per walk. */
 void NativeGlTrack_DrawBlended(void)
 {
 	int key;
@@ -421,6 +433,11 @@ void NativeGlTrack_DrawBlended(void)
 		{
 			GlTrack_Draw(key, 2);
 		}
+	}
+	if (s_glTrack.modelsPending)
+	{
+		s_glTrack.modelsPending = 0;
+		NativeGlModel_Draw(1);
 	}
 	GlTrack_Unbind();
 }

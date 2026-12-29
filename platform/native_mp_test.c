@@ -19,7 +19,9 @@
  *   out=PATH    prefix for the pictures and the sums (OUT.txt)
  *   turbo=1     do not wait for the vblank
  *   jitter=0    1 = burn a random time each frame
- *   track=1     0 = the track by packets (OpenGL resident builds)
+ *   track=1     0 = the track by packets (OpenGL resident builds), and with it the models
+ *   models=1    0 = the models by packets
+ *   sky=1       0 = the sky by packets
  *   net=0       1 = through the network (--net-host / --net-join): frames, shot
  *               and the log count network frames, and the pads go through the
  *               game's own menus: row= picks the mode (0 VS, 1 battle, 2 arcade)
@@ -84,7 +86,12 @@ void NativeMpTest_ConfigureFromArgs(int argc, char **argv)
 		{
 			extern int g_dbg_trackRender;
 
+			extern int g_dbg_modelRender;
+			extern int g_dbg_skyResident;
+
 			g_dbg_trackRender = NativeMpTest_Value(spec, "track=", 1);
+			g_dbg_modelRender = NativeMpTest_Value(spec, "models=", 1);
+			g_dbg_skyResident = NativeMpTest_Value(spec, "sky=", 1);
 		}
 #endif
 		out = strstr(spec, "out=");

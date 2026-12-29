@@ -112,6 +112,10 @@ typedef struct
 	 * coalescing check and makes DrawAllSplits hold it out of the normal pass
 	 * for a redraw after the native model pass. Always 0 off 3DS. */
 	bool deferredSmoke;
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	/* The resident sky dome goes here (native_sky_mesh.c); no vertices of its own. */
+	bool skyMesh;
+#endif
 } GPUDrawSplit;
 
 #define MAX_DRAW_SPLITS 4096
@@ -4857,6 +4861,9 @@ internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 	split->dispenv = activeDispEnv;
 	split->debugText = s_gpu.currentSplitDebugText;
 	split->deferredSmoke = wantDeferredSmoke;
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	split->skyMesh = false;
+#endif
 
 	split->drawenv.tw.w = s_gpu.overrideTextureWidth;
 	split->drawenv.tw.h = s_gpu.overrideTextureHeight;
@@ -5095,6 +5102,21 @@ void DrawAllSplits()
 #endif
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 		/* The track's see-through faces: after the sky (depth 0 and 1), before the first see-through packet or the UI. */
+		if (s_gpu.splits[i].skyMesh)
+		{
+			extern void NativeGlTrack_DrawOpaque(void);
+			extern void NativeSkyMesh_Issue(void);
+			const DRAWENV drawenv = activeDrawEnv;
+			const DISPENV dispenv = activeDispEnv;
+
+			activeDrawEnv = s_gpu.splits[i].drawenv;
+			activeDispEnv = s_gpu.splits[i].dispenv;
+			NativeGlTrack_DrawOpaque();
+			NativeSkyMesh_Issue();
+			activeDrawEnv = drawenv;
+			activeDispEnv = dispenv;
+			continue;
+		}
 		if ((s_gpu.splits[i].numVerts > 0) && s_gpu.splits[i].drawenv.dfe)
 		{
 			extern void NativeGlTrack_DrawOpaque(void);
@@ -6996,6 +7018,29 @@ internal void ProcessDrawEnvCommand(u32 code)
 	}
 }
 
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+/* A split of its own between the packets before the dome and those after it. */
+internal void NativeGpu_AddSkyMeshSplit(void)
+{
+	GPUDrawSplit *curSplit = &s_gpu.splits[s_gpu.splitIndex];
+	int i;
+
+	curSplit->numVerts = s_gpu.vertexIndex - curSplit->startVertex;
+	/* The dome's, and an empty one for what follows. */
+	for (i = 0; (i < 2) && (s_gpu.splitIndex + 1 < MAX_DRAW_SPLITS); i++)
+	{
+		GPUDrawSplit *split = &s_gpu.splits[++s_gpu.splitIndex];
+
+		memset(split, 0, sizeof(*split));
+		split->drawenv = activeDrawEnv;
+		split->dispenv = activeDispEnv;
+		split->startVertex = s_gpu.vertexIndex;
+		split->skyMesh = (i == 0);
+		split->drawPrimMode = -1; /* matches nothing: the next packet opens its own */
+	}
+}
+#endif
+
 internal int ProcessPsyXPrims(P_TAG *polyTag)
 {
 	const int primSubType = polyTag->code & 0x0F;
@@ -7017,6 +7062,11 @@ internal int ProcessPsyXPrims(P_TAG *polyTag)
 		s_gpu.currentSplitDebugText = psydbg->text;
 		return 2;
 	}
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	case 0x03:
+		NativeGpu_AddSkyMeshSplit();
+		return 2;
+#endif
 	}
 
 	return 0;

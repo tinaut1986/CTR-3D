@@ -474,7 +474,7 @@ typedef struct
 	GLint psxDrawMaskSetLoc;
 	GLint psxTextureOutputStpLoc;
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
-	GLint cameraLoc[4];
+	GLint cameraLoc[5];
 #endif
 } GTEShader;
 
@@ -661,9 +661,9 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 // The packet's depth stamp (GrVertex.emitOrdinal, 65535 - view.z) on the axis of the resident track:
-// 1 - 128 / view.z, which the GPU interpolates exactly. The UI's stamps are all nearer than 64 units.
+// 1 - 32 / view.z, which the GPU interpolates exactly; nearer than 16 units is all the same. The UI's stamp is 0.
 #define GTE_DEPTH_ATTRIBUTE "	attribute float a_depth;\n"
-#define GTE_PACKET_DEPTH    "	gl_Position.z = 1.0 - 128.0 / max(65535.0 - a_depth, 64.0);\n"
+#define GTE_PACKET_DEPTH    "	gl_Position.z = 1.0 - 32.0 / max(65535.0 - a_depth, 16.0);\n"
 #else
 #define GTE_DEPTH_ATTRIBUTE ""
 #define GTE_PACKET_DEPTH    ""
@@ -702,34 +702,38 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 // The resident track (native_gl_track.c): model space in, projected here. Everything is times w = view.z / H until the
 // GPU divides; the draw order of a face moves it a little, as in ctr_track.v.pica.
-#define GTE_TRACK_VERTEX_SHADER                                                                      \
-	"	attribute vec4 a_position; // x, y, z, draw order\n"                                          \
-	"	attribute vec4 a_texcoord; // uv, color multiplier, dither\n"                                 \
-	"	attribute vec4 a_color;\n"                                                                    \
-	"	attribute vec2 a_extra; // page, clut\n"                                                      \
-	"	uniform mat4 Projection;\n"                                                                   \
-	"	uniform vec4 cameraX;\n"                                                                      \
-	"	uniform vec4 cameraY;\n"                                                                      \
-	"	uniform vec4 cameraW;\n"                                                                      \
-	"	uniform vec4 cameraH; // H, view.z units per draw order step\n"                               \
-	"	const vec2 c_UVFudge = vec2(0.00025, 0.00025);\n"                                             \
-	"	void main() {\n"                                                                              \
-	"		vec4 p = vec4(a_position.xyz, 1.0);\n"                                                       \
-	"		float w = dot(cameraW, p);\n"                                                                \
-	"		float tie = a_position.w * cameraH.y;\n"                                                     \
-	"		gl_Position = Projection * vec4(dot(cameraX, p), dot(cameraY, p), 0.0, w);\n"                \
-	"		gl_Position.z = w - 128.0 / cameraH.x + w * tie * (2.0 / 32735.0)\n"                         \
-	"			+ 128.0 * tie / (max(w * cameraH.x, 64.0) * cameraH.x);\n"                                  \
-	"		v_ditherCoord = vec2(0.0, 0.0);\n"                                                           \
-	"		v_texcoord = a_texcoord;\n"                                                                  \
-	"		v_color = a_color;\n"                                                                        \
-	"		v_color.xyz *= a_texcoord.z;\n"                                                              \
-	"		v_page_clut.x = fract(a_extra.x / 16.0) * 1024.0;\n"                                         \
-	"		v_page_clut.y = floor(a_extra.x / 16.0) * 256.0;\n"                                          \
-	"		v_page_clut.z = fract(a_extra.y / 64.0);\n"                                                  \
-	"		v_page_clut.w = floor(a_extra.y / 64.0) / 512.0;\n"                                          \
-	"		v_page_clut += vec4(c_UVFudge, c_UVFudge);\n"                                                \
-	"		v_z = 0.0;\n"                                                                                \
+#define GTE_TRACK_VERTEX_SHADER                                                                     \
+	"	attribute vec4 a_position; // x, y, z, draw order\n"                                             \
+	"	attribute vec4 a_texcoord; // uv, color multiplier, dither\n"                                    \
+	"	attribute vec4 a_color;\n"                                                                       \
+	"	attribute vec2 a_extra; // page, clut\n"                                                         \
+	"	uniform mat4 Projection;\n"                                                                      \
+	"	uniform vec4 cameraX;\n"                                                                         \
+	"	uniform vec4 cameraY;\n"                                                                         \
+	"	uniform vec4 cameraW;\n"                                                                         \
+	"	uniform vec4 cameraH; // H, view.z units per draw order step, 1 = a model 2 = the sky, units nearer\n"       \
+	"	uniform vec4 cameraFade; // added to the colour, its scale\n"                                    \
+	"	const vec2 c_UVFudge = vec2(0.00025, 0.00025);\n"                                                \
+	"	void main() {\n"                                                                                 \
+	"		vec4 p = vec4(a_position.xyz, 1.0);\n"                                                          \
+	"		float w = dot(cameraW, p);\n"                                                                   \
+	"		float tie = a_position.w * cameraH.y;\n"                                                        \
+	"		gl_Position = Projection * vec4(dot(cameraX, p), dot(cameraY, p), 0.0, w);\n"                   \
+	"		float d = max(w * cameraH.x, 16.0);\n"                                                          \
+	"		float zn = 32.0 / cameraH.x * (1.0 + cameraH.w / d);\n"                                         \
+	"		zn = (cameraH.z > 0.5) ? min(zn, w * 1.999) : zn;\n"                                            \
+	"		zn = (cameraH.z > 1.5) ? w * (32.0 / 60000.0) : zn;\n"                                          \
+	"		gl_Position.z = w - zn + w * tie * (2.0 / 32735.0) + 32.0 * tie / (d * cameraH.x);\n"           \
+	"		v_ditherCoord = vec2(0.0, 0.0);\n"                                                              \
+	"		v_texcoord = a_texcoord;\n"                                                                     \
+	"		v_color = a_color;\n"                                                                           \
+	"		v_color.xyz = (a_color.xyz * cameraFade.w + cameraFade.xyz) * a_texcoord.z;\n"                  \
+	"		v_page_clut.x = fract(a_extra.x / 16.0) * 1024.0;\n"                                            \
+	"		v_page_clut.y = floor(a_extra.x / 16.0) * 256.0;\n"                                             \
+	"		v_page_clut.z = fract(a_extra.y / 64.0);\n"                                                     \
+	"		v_page_clut.w = floor(a_extra.y / 64.0) / 512.0;\n"                                             \
+	"		v_page_clut += vec4(c_UVFudge, c_UVFudge);\n"                                                   \
+	"		v_z = 0.0;\n"                                                                                   \
 	"	}\n"
 #endif
 
@@ -966,6 +970,7 @@ internal void NativeRenderer_CompilePSXShader(GTEShader *sh, const char *source,
 	sh->cameraLoc[1] = glGetUniformLocation(sh->shader, "cameraY");
 	sh->cameraLoc[2] = glGetUniformLocation(sh->shader, "cameraW");
 	sh->cameraLoc[3] = glGetUniformLocation(sh->shader, "cameraH");
+	sh->cameraLoc[4] = glGetUniformLocation(sh->shader, "cameraFade");
 #endif
 }
 
@@ -2286,10 +2291,12 @@ void NativeRenderer_UseTrackShaders(int on)
 	s_gteShaderSet = on ? s_gteTrackShaders : s_gteShaders;
 }
 
-// Of the shader NativeRenderer_SetTexture chose.
-void NativeRenderer_SetTrackCamera(const float *x, const float *y, const float *w, float h, float tie)
+// Of the shader NativeRenderer_SetTexture chose. model: 1 = nothing of it is too near to be drawn, 2 = all of it just in
+// front of the farthest packets (the sky). nearer: view.z units its
+// depth is moved towards the camera.
+void NativeRenderer_SetTrackCamera(const float *x, const float *y, const float *w, float h, float tie, int model, float nearer, const float *fade)
 {
-	const float params[4] = {h, tie, 0.0f, 0.0f};
+	const float params[4] = {h, tie, (float)model, nearer};
 	int i;
 
 	for (i = 0; i < 4; i++)
@@ -2300,6 +2307,7 @@ void NativeRenderer_SetTrackCamera(const float *x, const float *y, const float *
 			glUniform4fv(s_gteTrackShaders[i].cameraLoc[1], 1, y);
 			glUniform4fv(s_gteTrackShaders[i].cameraLoc[2], 1, w);
 			glUniform4fv(s_gteTrackShaders[i].cameraLoc[3], 1, params);
+			glUniform4fv(s_gteTrackShaders[i].cameraLoc[4], 1, fade);
 			return;
 		}
 	}

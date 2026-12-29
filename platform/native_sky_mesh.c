@@ -2,7 +2,7 @@
 #include <common.h>
 #include "platform/native_model_resident.h"
 
-#if defined(CTR_NATIVE) && defined(CTR_NATIVE_MODEL_RENDERER) && CTR_NATIVE_MODEL_RENDERER && defined(__3DS__)
+#if defined(CTR_NATIVE) && defined(CTR_NATIVE_MODEL_RENDERER) && CTR_NATIVE_MODEL_RENDERER && (defined(__3DS__) || (defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT))
 
 /*
  * The sky dome (game/DrawSky.c) as one resident mesh. Retail projects four of
@@ -19,6 +19,7 @@ global_variable struct
 {
 	const struct Skybox *source;
 	u32 generation; /* s_mresGeneration of the memory below */
+	int farSlot; /* byte offset of the farthest slot its faces use */
 	int usable; /* 0: the source cannot be represented, stay on the packets */
 	const s16 *positions;
 	const struct NativeModelResConst *consts;
@@ -44,7 +45,7 @@ internal void SkyMesh_Build(const struct Skybox *sky)
 	s16 *positions;
 	u16 *out;
 	u8 *block;
-	u32 bytes, faces = 0, vertBytes;
+	u32 bytes, faces = 0, vertBytes, constBytes;
 	s16 layers[SKYMESH_LAYERS];
 	int layerCount = 0;
 	int i, k, l, s, w;
@@ -93,7 +94,8 @@ internal void SkyMesh_Build(const struct Skybox *sky)
 		faces += (u32)n;
 	}
 	vertBytes = (u32)sky->numVertex * 8u;
-	bytes = (vertBytes * 2u) + (faces * SKYMESH_WINDOW * 6u);
+	constBytes = (u32)sky->numVertex * (u32)sizeof(struct NativeModelResConst);
+	bytes = vertBytes + constBytes + (faces * SKYMESH_WINDOW * 6u);
 	block = (u8 *)ModelRes_Alloc(bytes);
 	if ((block == NULL) || (faces == 0))
 	{
@@ -101,8 +103,8 @@ internal void SkyMesh_Build(const struct Skybox *sky)
 	}
 	positions = (s16 *)block;
 	consts = (struct NativeModelResConst *)(block + vertBytes);
-	out = (u16 *)(block + (vertBytes * 2u));
-	memset(consts, 0, vertBytes);
+	out = (u16 *)(block + vertBytes + constBytes);
+	memset(consts, 0, constBytes);
 	for (i = 0; i < sky->numVertex; i++)
 	{
 		const struct ShortVertex *v = &sky->ptrVertex[i];
@@ -114,6 +116,10 @@ internal void SkyMesh_Build(const struct Skybox *sky)
 		consts[i].r = v->Color.r;
 		consts[i].g = v->Color.g;
 		consts[i].b = v->Color.b;
+#if !defined(__3DS__)
+		consts[i].bright = 1;
+		consts[i]._pad = 255;
+#endif
 	}
 	for (s = 0; s < SKYMESH_SECTORS; s++)
 	{
@@ -142,6 +148,7 @@ internal void SkyMesh_Build(const struct Skybox *sky)
 	N3DS_FlushDcache(block, bytes);
 	s_skyMesh.positions = positions;
 	s_skyMesh.consts = consts;
+	s_skyMesh.farSlot = layers[0];
 	s_skyMesh.usable = 1;
 	Platform_LogInstrument("[SKYRES] %d vertices, %lu faces, %d layers, %lu bytes\n", sky->numVertex, (unsigned long)faces, layerCount, (unsigned long)bytes);
 }
@@ -158,7 +165,14 @@ int NativeSkyMesh_Record(const struct Skybox *sky, int sector)
 	const float k = SKYMESH_SCALE / 4096.0f;
 	float ox, oy;
 
-	if (!g_dbg_skyResident || !g_dbg_skyFirst || (g_dbg_modelRender == 0) || !g_dbg_drawMerge || (h <= 0.0f) || !ModelRes_Ready())
+#if defined(__3DS__)
+	const int can = g_dbg_skyFirst && (g_dbg_modelRender != 0) && g_dbg_drawMerge;
+#else
+	/* Drawn with the resident track, and one camera per frame. */
+	const int can = (g_dbg_modelRender != 0) && (g_dbg_trackRender == 1) && NativeGlTrack_Ready() && (OwnView_Num() == 1) && !s_skyDraw[idx].pending;
+#endif
+
+	if (!g_dbg_skyResident || !can || (h <= 0.0f) || !ModelRes_Ready())
 	{
 		return 0;
 	}
@@ -201,6 +215,33 @@ void NativeSkyMesh_ClearFrame(int writeIdx)
 	s_skyDraw[writeIdx].pending = 0;
 }
 
+#if !defined(__3DS__)
+/* The dome's place among the packets: one marker (ParsePrimitive's 0xB3) where its farthest faces were. */
+u32 *NativeSkyMesh_EmitMarker(void *farOt, u32 *prim)
+{
+	uint32_t *ot = (uint32_t *)(void *)((char *)farOt + s_skyMesh.farSlot);
+
+	prim[1] = 0xB3000000u;
+	prim[2] = 0;
+	CtrGpu_LinkPacket24(ot, prim, prim, 0x02000000);
+	return prim + 3;
+}
+
+/* At its marker. */
+void NativeSkyMesh_Issue(void)
+{
+	const int idx = s_skyRangeReadIdx;
+	const int sector = s_skyDraw[idx].sector;
+
+	if (!s_skyDraw[idx].pending || !s_skyMesh.usable || (s_skyMesh.generation != s_mresGeneration))
+	{
+		return;
+	}
+	s_skyDraw[idx].pending = 0;
+	NativeGlModel_DrawSky(s_skyMesh.positions, s_skyMesh.consts, s_skyMesh.indices[sector], s_skyMesh.indexCount[sector], s_skyDraw[idx].qx, s_skyDraw[idx].qy,
+	                      s_skyDraw[idx].qw, s_skyDraw[idx].h);
+}
+#else
 /* From the sky pass, over the backdrop and the glow. */
 void NativeSkyMesh_Issue(void)
 {
@@ -221,6 +262,7 @@ void NativeSkyMesh_Issue(void)
 	s_runAtlas = -1;
 	s_runUntextured = -1;
 }
+#endif
 
 #else
 

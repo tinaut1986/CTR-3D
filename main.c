@@ -143,6 +143,7 @@
 // native_track_mesh.c so it can call the mesh accessors (NativeTrackMesh_*)
 // directly, same include-order reasoning as the line above.
 #include "platform/native_track_frame.c"
+#include "platform/native_gl_model.c"
 #include "platform/native_gl_track.c"
 // Bake-parity diff: after native_track_mesh.c because its perm report
 // reads that file's sTrackUvPerm table directly (same same-TU reasoning as

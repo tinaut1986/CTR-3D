@@ -4917,13 +4917,13 @@ void RenderBucket_DrawFunc_Normal(struct RenderBucketDrawContext *ctx)
 	 * runtime toggle is folded in here so a flip lands on an instance boundary. */
 	const int mdlSpecular = ((mdlPrimWriter == RB_RETAIL_INST_PRIM_KEY_TOKEN) || (mdlPrimWriter == RB_RETAIL_INST_PRIM_LIT_TEXTURE)) &&
 	                        NativeModelEmit_SpecularEnabled();
-	const int mdlCapture = NativeModelEmit_BeginInstance(ctx->idpp, ctx->pb, mdlForceBlend, mdlSpecular, ctx->inst, mdlGhost,
+	int mdlCapture = NativeModelEmit_BeginInstance(ctx->idpp, ctx->pb, mdlForceBlend, mdlSpecular, ctx->inst, mdlGhost,
 	                                                     RenderBucket_Scratch()->split.fadeColor.word);
 	/* State 1 means the native path REPLACES this one, so the packet write
 	 * below is skipped and what reaches the screen is unambiguously ours.
 	 * Evaluated once per instance, not per triangle, and only meaningful when
 	 * the capture is actually running. */
-	const int mdlReplaces = mdlCapture && NativeModelEmit_SkipRetailDraw();
+	int mdlReplaces = mdlCapture && NativeModelEmit_SkipRetailDraw();
 	/* A replaced instance's triangles are gated without the software GTE
 	 * (include/platform/native_model_gate.h): the GPU transforms them, so the
 	 * CPU only has to decide which ones it hands over. Only in state 1 -- in
@@ -4941,6 +4941,16 @@ void RenderBucket_DrawFunc_Normal(struct RenderBucketDrawContext *ctx)
 		RB_PROFLOC(profLocPrev);
 		return;
 	}
+
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	/* Only whole meshes are drawn there: the rest is packets. */
+	if (mdlCapture)
+	{
+		NativeModelEmit_EndInstance();
+		mdlCapture = 0;
+		mdlReplaces = 0;
+	}
+#endif
 
 	memset(&mdlGate, 0, sizeof(mdlGate));
 	mdlGated = mdlReplaces && NativeModelGate_Begin(&mdlGate);

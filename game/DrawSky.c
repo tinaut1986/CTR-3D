@@ -338,6 +338,13 @@ void DrawSky_Full(void *skybox, struct PushBuffer *pb, struct PrimMem *primMem)
 			if (NativeSkyMesh_Record(sky, faceIndex))
 			{
 				GTECapture_SetStoreSuppressed(0);
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+				{
+					extern u32 *NativeSkyMesh_EmitMarker(void *farOt, u32 *prim);
+
+					primMem->cursor = NativeSkyMesh_EmitMarker(ctx.ot, prim);
+				}
+#endif
 				return;
 			}
 		}
