@@ -38,6 +38,55 @@ void DecalGlobal_Clear(struct GameTracker *gGT)
 	memset(&gGT->iconGroup, 0, sizeof(gGT->iconGroup));
 }
 
+#ifdef CTR_NATIVE
+// Text (LOADING..., the FPS readout) is drawn while a level loads, but the pack
+// with the font icons is freed at the start and the driver models load over it:
+// in a 2P race that left wild icon pointers and crashed the 3DS. The fonts live
+// here from then until stage 5 stores the new pack's.
+void DecalGlobal_NativeKeepFonts(struct GameTracker *gGT)
+{
+	enum
+	{
+		KEEP_ICONS = 0x80
+	};
+	static struct
+	{
+		struct IconGroup group;
+		struct Icon *ptr[KEEP_ICONS];
+		struct Icon icon[KEEP_ICONS];
+	} s_kept[FONT_NUM];
+
+	for (int font = 1; font < FONT_NUM; font++)
+	{
+		const int groupID = data.font_IconGroupID[font];
+		struct IconGroup *group = gGT->iconGroup[groupID];
+		struct Icon **icons;
+		int num;
+
+		// two fonts may share a group, already moved here
+		if ((group == NULL) || (((u8 *)group >= (u8 *)s_kept) && ((u8 *)group < (u8 *)(s_kept + FONT_NUM))))
+		{
+			continue;
+		}
+
+		icons = ICONGROUP_GETICONS(group);
+		num = (group->numIcons < KEEP_ICONS) ? group->numIcons : KEEP_ICONS;
+		s_kept[font].group = *group;
+		s_kept[font].group.numIcons = (s16)num;
+		for (int i = 0; i < num; i++)
+		{
+			s_kept[font].ptr[i] = NULL;
+			if (icons[i] != NULL)
+			{
+				s_kept[font].icon[i] = *icons[i];
+				s_kept[font].ptr[i] = &s_kept[font].icon[i];
+			}
+		}
+		gGT->iconGroup[groupID] = &s_kept[font].group;
+	}
+}
+#endif
+
 
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x80022bdc-0x80022c88.
 void DecalGlobal_Store(struct GameTracker *gGT, struct LevTexLookup *LTL)
