@@ -574,10 +574,19 @@ global_variable GLint s_screenLoc = -1;
 
 // No integers: the Vita's compiler makes "precision lowp int" a fraction, and 1 / 2 is not 0.
 // texelPSX: the colour of texel tc, whose VRAM word is `comp`.
+// GTE_BIAS: VRAM words right and lines down, so that a coordinate that falls short at a face's edge stays in its texture.
+// The Vita's fall shorter than a PC's.
+#ifdef __vita__
+#define GTE_BIAS_X "0.004"
+#define GTE_BIAS_Y "0.016"
+#else
+#define GTE_BIAS_X "0.00025"
+#define GTE_BIAS_Y "0.00025"
+#endif
 #define GPU_SAMPLE_TEXTURE_4BIT_FUNC                                             \
 	"	// returns 16 bit colour\n"                                                \
 	"	vec2 texelPSX(vec2 tc, vec2 comp) {\n"                                     \
-	"		float index = floor(fract(tc.x / 4.0 + 0.00025) * 4.0); // c_UVFudge too\n" \
+	"		float index = floor(fract(tc.x / 4.0 + " GTE_BIAS_X ") * 4.0);\n" \
 	"		float high = step(1.5, index);\n"                                         \
 	"		float v = mix(comp.x, comp.y, high) * (255.0 / 16.0);\n"                  \
 	"		float f = floor(v + 0.001);\n"                                            \
@@ -591,7 +600,7 @@ global_variable GLint s_screenLoc = -1;
 	"	// returns 16 bit colour\n"                                         \
 	"	vec2 texelPSX(vec2 tc, vec2 comp) {\n"                              \
 	"		vec2 clut_pos = v_page_clut.zw;\n"                                 \
-	"		float high = step(1.0, mod(tc.x + 0.0005, 2.0));\n"                \
+	"		float high = step(1.0, mod(tc.x + 2.0 * " GTE_BIAS_X ", 2.0));\n" \
 	"		clut_pos.x += mix(comp.x, comp.y, high) * 255.0 * c_VRAMTexel.x;\n" \
 	"		return VRAM(clut_pos);\n"                                          \
 	"	}\n"
@@ -790,7 +799,7 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 	"		v_page_clut.y = floor(a_position.z / 16.0) * 256.0;\n"                                                      \
 	"		v_page_clut.z = fract(a_position.w / 64.0);\n"                                                              \
 	"		v_page_clut.w = floor(a_position.w / 64.0) / 512.0;\n"                                                      \
-	"		v_page_clut.xy += c_UVFudge;\n"                                                                             \
+	"		v_page_clut.xy += vec2(" GTE_BIAS_X ", " GTE_BIAS_Y ");\n"                                                                             \
 	"		v_page_clut.zw += c_UVFudge;\n" GTE_WORD_UV GTE_PERSPECTIVE_CORRECTION "		v_z = (gl_Position.z - 40.0) * 0.005;\n" \
 	"	}\n"
 
@@ -828,7 +837,7 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 	"		v_page_clut.y = floor(a_extra.x / 16.0) * 256.0;\n"                                             \
 	"		v_page_clut.z = fract(a_extra.y / 64.0);\n"                                                     \
 	"		v_page_clut.w = floor(a_extra.y / 64.0) / 512.0;\n"                                             \
-	"		v_page_clut += vec4(c_UVFudge, c_UVFudge);\n" GTE_WORD_UV                                       \
+	"		v_page_clut += vec4(" GTE_BIAS_X ", " GTE_BIAS_Y ", c_UVFudge);\n" GTE_WORD_UV                                       \
 	"		v_z = 0.0;\n"                                                                                   \
 	"	}\n"
 #endif
