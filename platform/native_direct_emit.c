@@ -551,6 +551,395 @@ internal int DirectEmit_NodeActive(void)
 	return active;
 }
 
+#ifdef __3DS__
+/*
+ * The bottom screen's race HUD and map, packet -> their own vertex lists.
+ *
+ * Those pieces (~300 one-prim nodes on a full bottom frame) used to go through
+ * GrVertex, a split each when semi-transparent, and DrawTriangles twice
+ * (PASS1, PASS2) before reaching N3DS_BtmHudAppend / N3DS_BtmMapAppend. Here a
+ * poly node is appended to its list directly, with the vertices
+ * N3DS_ConvertTriangleVerts would write. A semi-transparent textured one only
+ * gets the passes that have something to show (native_tex_blocks.h); one of
+ * them always stays, because the panel is laid out from the vertices' box.
+ *
+ * Order inside a list matters, and packets reach it later than this does
+ * (DrawAllSplits): after the first prim of a list that has to go by packet, the
+ * rest of that frame's do too (s_hudDirectOff). dumpreq `huddirect` toggles it.
+ */
+int g_dbg_hudDirect = 1;
+#define HUDDIRECT_HUD 1
+#define HUDDIRECT_MAP 2
+global_variable int s_hudDirectOff;
+
+/* The bottom lists were drawn and emptied (N3DS_DrawBottomPass). */
+internal void NativeHudDirect_NextFrame(void)
+{
+	s_hudDirectOff = 0;
+}
+
+/* What the parse path advances for one primitive of the UI band. */
+force_inline void HudDirect_CountPrim(void)
+{
+	s_gpu.framebufferFeedbackRunActive = false;
+	(void)NativeGpu_NextDepthStamp();
+	s_gpu.emitOrdinal++;
+	NativeGpu_RecordContentAdvance();
+	s_pktUiOrdinal++;
+	s_pktDepth.suppressed2d++;
+}
+
+force_inline s16 HudDirect_Z(int group)
+{
+	return (s16)((int)((group != 0) ? (PKTDEPTH_UI_STAMP_BTMHUD_BASE + (u32)group) : PKTDEPTH_UI_STAMP_BTMMAP) - 32768);
+}
+
+/* The widescreen UI ramp and edge push of N3DS_ConvertTriangleVerts. */
+force_inline s16 HudDirect_X(int x)
+{
+	extern int NativeWide_UiShiftX(int x);
+	extern int N3DS_UiEdgeExtend(int x);
+
+	return (s16)N3DS_UiEdgeExtend((int)(s16)NativeWide_UiShiftX(x));
+}
+
+/* LINE_F2 / F3 / F4 / G2 (the speedometer): the one-pixel-wide quads of
+ * LineSwapSourceVerts + MakeLineArray. */
+internal u32 HudDirect_EmitLine(const u32 *words, u32 len, int emit)
+{
+	const u32 code = words[0] >> 24;
+	const int gouraud = (code & 0x10u) != 0;
+	const int shape = (int)(code & 0x0Cu);
+	const int lines = (shape == 0) ? 1 : ((shape == 8) ? 2 : 3);
+	const int group = s_uihudNodeGroup;
+	const int blend = (code & 2u) ? (int)GET_TPAGE_BLEND(activeDrawEnv.tpage) : 0;
+	const s16 z = HudDirect_Z(group);
+	const u32 primLen = gouraud ? 4u : ((lines == 1) ? 3u : (u32)(lines + 3));
+	float ofsX, ofsY;
+	int i, k;
+
+	if ((shape == 4) || (gouraud && (shape != 0)) || (primLen > len))
+	{
+		return 0;
+	}
+	if (!emit)
+	{
+		return primLen;
+	}
+	HudDirect_CountPrim();
+	DrawEnvOffset(&ofsX, &ofsY);
+	for (i = 0; i < lines; i++)
+	{
+		u32 a = words[1 + i], b = words[gouraud ? 3 : (2 + i)];
+		u32 ca = words[0], cb = gouraud ? words[2] : words[0];
+		int x0 = (int)(s16)a, y0 = (int)(s16)(a >> 16), x1 = (int)(s16)b, y1 = (int)(s16)(b >> 16);
+		N3DS_Vertex q[4]; /* the corners in triangle order: 0,1,2 and 1,2,3 */
+		N3DS_Vertex *dst;
+
+		if ((x0 > x1) || ((y0 > y1) && (x0 == x1)))
+		{
+			const int tx = x0, ty = y0;
+			const u32 tc = ca;
+
+			x0 = x1;
+			y0 = y1;
+			x1 = tx;
+			y1 = ty;
+			ca = cb;
+			cb = tc;
+		}
+		{
+			const int flat = (int)(s16)(x1 - x0) > abs((int)(s16)(y1 - y0));
+			const int sx0 = (int)(s16)((float)x0 + ofsX), sy0 = (int)(s16)((float)y0 + ofsY);
+			const int sx1 = (int)(s16)((float)x1 + ofsX), sy1 = (int)(s16)((float)y1 + ofsY);
+
+			q[0].x = HudDirect_X(sx0);
+			q[0].y = (s16)sy0;
+			q[1].x = HudDirect_X(flat ? (sx1 + 1) : sx1);
+			q[1].y = (s16)(flat ? sy1 : (sy1 + 1));
+			q[2].x = HudDirect_X(flat ? sx0 : (sx0 + 1));
+			q[2].y = (s16)(flat ? (sy0 + 1) : sy0);
+			q[3].x = HudDirect_X(sx1 + 1);
+			q[3].y = (s16)(sy1 + 1);
+		}
+		for (k = 0; k < 4; k++)
+		{
+			const u32 col = (k & 1) ? cb : ca;
+
+			q[k].z = z;
+			q[k].w = z;
+			q[k].u = (s16)(((N3DS_WHITE_CELL_X * N3DS_DECODE_TEXTURE_DIM + (N3DS_DECODE_TEXTURE_DIM / 2)) << 1) + 1);
+			q[k].v = (s16)(2047 - ((N3DS_WHITE_CELL_Y * N3DS_DECODE_TEXTURE_DIM + (N3DS_DECODE_TEXTURE_DIM / 2)) << 1));
+			q[k].r = (u8)col;
+			q[k].g = (u8)(col >> 8);
+			q[k].b = (u8)(col >> 16);
+			q[k]._pad = 0;
+		}
+		for (k = 0; k < 2; k++)
+		{
+			dst = (group != 0) ? N3DS_BtmHudAppend(group, blend, 0, N3DS_WHITE_ATLAS) : N3DS_BtmMapAppend(blend, 0, N3DS_WHITE_ATLAS);
+			if (dst != NULL)
+			{
+				dst[0] = q[k];
+				dst[1] = q[k + 1];
+				dst[2] = q[k + 2];
+			}
+		}
+	}
+	return primLen;
+}
+
+/* One poly at words[0]: its length, or 0 (nothing done) when it is not one this
+ * path draws. Checks only without `emit`. */
+internal u32 HudDirect_EmitPoly(const u32 *words, u32 len, int emit)
+{
+	const int group = s_uihudNodeGroup;
+	const u32 code = words[0] >> 24;
+	const int gouraud = (code & 0x10u) != 0;
+	const int quad = (code & 0x08u) != 0;
+	const int textured = (code & 0x04u) != 0;
+	const int semi = (code & 0x02u) != 0;
+	const int numVerts = quad ? 4 : 3;
+	const int numTris = quad ? 2 : 1;
+	const u32 primLen = 1u + ((u32)numVerts * (textured ? 2u : 1u)) + (gouraud ? (u32)(numVerts - 1) : 0u);
+	u32 xy[4], rgb[4];
+	u32 uvw[4] = {0, 0, 0, 0};
+	N3DS_Vertex sv[4];
+	GrVertex tv[4];
+	float ofsX, ofsY;
+	u32 c = 1;
+	int v, t, pass, tpage, blend, drawn = 0, oneTile = 0;
+	TexFormat fmt = TF_4_BIT;
+	s16 z;
+
+	if ((code < 0x20u) || (code > 0x3Fu) || (primLen > len))
+	{
+		return 0;
+	}
+	rgb[0] = words[0];
+	for (v = 0; v < numVerts; v++)
+	{
+		if (v > 0)
+		{
+			rgb[v] = gouraud ? words[c++] : rgb[0];
+		}
+		xy[v] = words[c++];
+		if (textured)
+		{
+			uvw[v] = words[c++];
+		}
+	}
+	if (!textured && !gouraud && quad)
+	{
+		/* Half a screen or more may be a fill, which the wide window stretches
+		 * (NativeWide_ExtendFlatFill): left to the parser. */
+		const int dx = (int)(s16)xy[3] - (int)(s16)xy[0], dy = (int)(s16)(xy[3] >> 16) - (int)(s16)(xy[0] >> 16);
+		const int ex = (int)(s16)xy[2] - (int)(s16)xy[1], ey = (int)(s16)(xy[2] >> 16) - (int)(s16)(xy[1] >> 16);
+
+		if ((abs(dx) >= 128) || (abs(ex) >= 128) || (abs(dy) >= 54) || (abs(ey) >= 54))
+		{
+			return 0;
+		}
+	}
+	tpage = textured ? (int)(s16)(uvw[1] >> 16) : activeDrawEnv.tpage;
+	if (textured)
+	{
+		const u16 pad1 = (u16)(uvw[2] >> 16), pad2 = (u16)(uvw[3] >> 16);
+
+		fmt = GetTPageFormat(tpage);
+		if ((fmt == TF_16_BIT) || (!quad && !gouraud && (xy[0] == 0xFFFFFFFFu) && (xy[1] == 0xFFFFFFFFu) && (xy[2] == 0xFFFFFFFFu)) ||
+		    (quad && !gouraud && (((pad1 == NATIVE_FBBLUR_MARK1) && (pad2 == NATIVE_FBBLUR_MARK2)) || ((pad1 == NATIVE_PAUSEBG_MARK1) && (pad2 == NATIVE_PAUSEBG_MARK2)))))
+		{
+			return 0;
+		}
+	}
+
+	if (!emit)
+	{
+		return primLen;
+	}
+	if (textured)
+	{
+		activeDrawEnv.tpage = (s16)tpage;
+	}
+	HudDirect_CountPrim();
+	z = HudDirect_Z(group);
+	DrawEnvOffset(&ofsX, &ofsY);
+	for (v = 0; v < numVerts; v++)
+	{
+		const int x = (int)(s16)((float)(s16)(xy[v] & 0xFFFFu) + ofsX);
+
+		sv[v].x = HudDirect_X(x);
+		sv[v].y = (s16)((float)(s16)(xy[v] >> 16) + ofsY);
+		sv[v].z = z;
+		sv[v].w = z;
+		sv[v].u = (s16)(((N3DS_WHITE_CELL_X * N3DS_DECODE_TEXTURE_DIM + (N3DS_DECODE_TEXTURE_DIM / 2)) << 1) + 1);
+		sv[v].v = (s16)(2047 - ((N3DS_WHITE_CELL_Y * N3DS_DECODE_TEXTURE_DIM + (N3DS_DECODE_TEXTURE_DIM / 2)) << 1));
+		if (!gouraud && ((code & 1u) != 0))
+		{
+			sv[v].r = sv[v].g = sv[v].b = 128;
+		}
+		else
+		{
+			sv[v].r = (u8)rgb[v];
+			sv[v].g = (u8)(rgb[v] >> 8);
+			sv[v].b = (u8)(rgb[v] >> 16);
+		}
+		sv[v]._pad = 0;
+		tv[v].u = (u8)uvw[v];
+		tv[v].v = (u8)(uvw[v] >> 8);
+	}
+
+	if (textured && quad)
+	{
+		const u32 tile = ((uvw[0] ^ uvw[1]) | (uvw[0] ^ uvw[2]) | (uvw[0] ^ uvw[3])) & 0xC0C0u;
+
+		oneTile = (tile == 0) && !g_dbg_disableSubPage;
+	}
+	blend = semi ? (int)GET_TPAGE_BLEND(tpage) : 0;
+	for (pass = (textured && semi) ? 1 : 0; pass <= ((textured && semi) ? 2 : 0); pass++)
+	{
+		const N3DS_TexView view = (pass == 1) ? N3DS_TEXVIEW_PASS1 : ((pass == 2) ? N3DS_TEXVIEW_PASS2 : N3DS_TEXVIEW_OPAQUE);
+		const int passBlend = (pass == 1) ? 0 : blend;
+		int atlas = N3DS_WHITE_ATLAS, pbU = 0, pbV = 0, oU = 0, oV = 0;
+
+		for (t = 0; t < numTris; t++)
+		{
+			const GrVertex *tri = &tv[t];
+			N3DS_Vertex *dst;
+			int k;
+
+			if (textured)
+			{
+				/* A quad inside one 64x64 tile has one cell for both triangles. */
+				if ((t == 0) || !oneTile)
+				{
+					N3DS_ResolveTriangleTexture(&tri[0], &tri[1], &tri[2], GetTPageBase(tpage), (s16)(uvw[0] >> 16), fmt, view, &atlas, &pbU, &pbV, &oU, &oV);
+				}
+				if (pass != 0)
+				{
+					const int minU = MIN3(tri[0].u, tri[1].u, tri[2].u), maxU = MAX3(tri[0].u, tri[1].u, tri[2].u);
+					const int minV = MIN3(tri[0].v, tri[1].v, tri[2].v), maxV = MAX3(tri[0].v, tri[1].v, tri[2].v);
+					const int empty =
+					    (s_resolveBlocks & NativeTexBlocks_Footprint(minU - oU, minV - oV, maxU - oU, maxV - oV, s_resolveTiles)) == 0;
+
+					if (empty && ((pass == 1) || ((drawn >> t) & 1)))
+					{
+						continue;
+					}
+				}
+			}
+			drawn |= 1 << t;
+			dst = (group != 0) ? N3DS_BtmHudAppend(group, passBlend, textured, atlas) : N3DS_BtmMapAppend(passBlend, textured, atlas);
+			if (dst == NULL)
+			{
+				continue;
+			}
+			dst[0] = sv[t];
+			dst[1] = sv[t + 1];
+			dst[2] = sv[t + 2];
+			if (textured)
+			{
+				int insetU = -1, insetV = -1;
+
+				if (group == 0)
+				{
+					/* The map sheet's far edges: see N3DS_ConvertTriangleVerts. */
+					const int maxU = MAX3(tri[0].u, tri[1].u, tri[2].u), maxV = MAX3(tri[0].v, tri[1].v, tri[2].v);
+
+					insetU = (maxU > MIN3(tri[0].u, tri[1].u, tri[2].u)) ? maxU : -1;
+					insetV = (maxV > MIN3(tri[0].v, tri[1].v, tri[2].v)) ? maxV : -1;
+				}
+				for (k = 0; k < 3; k++)
+				{
+					dst[k].u = (s16)((((pbU + ((int)tri[k].u - oU)) << 1) + 1) - (((int)tri[k].u == insetU) ? 2 : 0));
+					dst[k].v = (s16)((2047 - ((pbV + ((int)tri[k].v - oV)) << 1)) + (((int)tri[k].v == insetV) ? 2 : 0));
+				}
+			}
+		}
+	}
+	return primLen;
+}
+
+/* A node's primitives: polys, lines, draw-mode (E1) words, and the zero words
+ * between them (the tag of a primitive packed into the node, or padding). */
+internal int HudDirect_Walk(const u32 *words, u32 len, int emit)
+{
+	u32 w = 0;
+
+	while (w < len)
+	{
+		const u32 code = words[w] >> 24;
+		u32 n;
+
+		if (code == 0xE1u)
+		{
+			/* Consecutive draw-mode words are one primitive to the parser. */
+			if (((w + 1) < len) && ((words[w + 1] >> 28) == 0xEu))
+			{
+				s_hudPacketCode = 0xEE;
+				return 0;
+			}
+			if (emit)
+			{
+				(void)NativeGpu_NextDepthStamp();
+				s_gpu.emitOrdinal++;
+				NativeGpu_RecordContentAdvance();
+				activeDrawEnv.tpage = (words[w] & 0x1FF);
+				activeDrawEnv.dtd = (words[w] >> 9) & 1;
+			}
+			n = 1;
+		}
+		else if ((words[w] == 0) && (w > 0))
+		{
+			/* Closing a node that opens with a draw-mode word, it is part of it. */
+			if (emit && !((w == 1) && (len == 2) && ((words[0] >> 24) == 0xE1u)))
+			{
+				(void)NativeGpu_NextDepthStamp();
+				s_gpu.emitOrdinal++;
+				NativeGpu_RecordContentAdvance();
+			}
+			n = 1;
+		}
+		else
+		{
+			n = ((code & 0xE0u) == 0x40u) ? HudDirect_EmitLine(&words[w], len - w, emit) : HudDirect_EmitPoly(&words[w], len - w, emit);
+		}
+		if (n == 0)
+		{
+			s_hudPacketCode = (u8)code;
+			return 0;
+		}
+		w += n;
+	}
+	return 1;
+}
+
+/* A node of the bottom lists: 1 when it was emitted here. */
+internal int HudDirect_TryNode(const u32 *words, u32 len)
+{
+	const int list = ((s_uihudNodeGroup != 0) || s_hudshineNodeActive) ? HUDDIRECT_HUD : HUDDIRECT_MAP;
+
+	/* The shine joins its fruit's or weapon's group by packet, behind what follows it. */
+	if (g_dbg_hudDirect && ((s_hudDirectOff & list) == 0) && !((s_uihudNodeGroup == 0) && s_hudshineNodeActive) && NativeUiMap_RouteActive() &&
+	    ((s_uihudNodeGroup != 0) || GTECapture_LookupSuppressed()) && s_mergeActive && (s_gpu.overrideTexture == 0) && !s_gpu.drawPrimMode &&
+	    !g_dbg_texturelessMode && !g_dbg_forceSingleTexture && (g_dbg_atlasView == 0) && g_dbg_stPass1 && g_dbg_stPass2 && activeDrawEnv.dfe &&
+	    (activeDrawEnv.clip.w > 0) && (activeDrawEnv.clip.h > 0) && !GTECapture_NodeExempt() && !GTECapture_NodePaintNear()
+#ifdef CTR_INTERNAL
+	    && (s_triDumpFile == NULL)
+#endif
+	    && HudDirect_Walk(words, len, 0))
+	{
+		(void)HudDirect_Walk(words, len, 1);
+		s_hudDirectNodes++;
+		return 1;
+	}
+	s_hudDirectOff |= list;
+	s_hudPacketNodes++;
+	return 0;
+}
+#endif
+
 /*
  * Called from ParsePrimitivesLinkedList per OT node (after the tagLength
  * validity checks, before the parse loop). Returns 1 when the node was fully
@@ -569,6 +958,13 @@ internal int NativeDirectEmit_TryNode(const u8 *packet, u32 tagLength)
 	{
 		return 0;
 	}
+
+#ifdef __3DS__
+	if ((s_uihudNodeGroup != 0) || s_uimapNodeActive || s_hudshineNodeActive)
+	{
+		return HudDirect_TryNode(words, tagLength);
+	}
+#endif
 
 	active = DirectEmit_NodeActive();
 

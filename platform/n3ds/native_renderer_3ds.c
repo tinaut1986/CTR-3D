@@ -39,6 +39,7 @@
 #include <platform/native_perf.h>
 #include <platform/native_render_queue.h>
 #include <platform/native_renderer.h>
+#include <platform/native_tex_blocks.h>
 
 #include "n3ds_backend.h"
 #include "n3ds_bottomui.h"
@@ -811,6 +812,19 @@ int g_dbg_atlasView = 0;
  * Runtime A/B: dumpreq 'resolvememo'.
  */
 int g_dbg_resolveMemo = 1;
+/* A triangle whose texels are all invisible in its semi-transparency pass draws
+ * nothing: skip it once its texture is resolved (dumpreq `skippass`). */
+int g_dbg_skipEmptyPass = 1;
+global_variable u64 s_resolveBlocks;  /* blocks of the last resolved cell (NativeTexBlocks_Build) */
+global_variable int s_resolveTiles;   /* and its side in 8x8 tiles */
+global_variable u32 s_emptyPassTris;
+#if CTR_NATIVE_DIRECT_EMIT
+/* native_direct_emit.c, later in this TU: the bottom HUD's direct path. */
+internal void NativeHudDirect_NextFrame(void);
+global_variable u32 s_hudDirectNodes;
+global_variable u32 s_hudPacketNodes;
+global_variable u8 s_hudPacketCode; /* the last prim that latched a list to packets */
+#endif
 
 /* PROBE: ablate the per-triangle fb-mirror overlap test inside
  * N3DS_ResolveTriangleTexture. Platform_EndScene re-arms s_fbMirrorStale
@@ -1210,6 +1224,7 @@ typedef struct
 	                    * N3DS_HashClutContent */
 	u32 lastUsedFrame;
 	u32 otherBumps;    /* s_vramOtherBumps when this cell was decoded (partial re-decode guard) */
+	u64 blocks;        /* what can show in it, PASS1 / PASS2 views only (NativeTexBlocks_Build) */
 } N3DS_DecodeCacheEntry;
 
 /*
@@ -1339,6 +1354,7 @@ typedef struct
 	u32 clutGenA, clutGenB;
 	u32 clutHash;     /* same variant-retarget role as the full-page tier's field */
 	u32 lastUsedFrame;
+	u64 blocks;       /* as in N3DS_DecodeCacheEntry */
 } N3DS_SubPageCacheEntry;
 
 global_variable N3DS_SubPageCacheEntry s_subPageCache[N3DS_SUBPAGE_TOTAL_CELLS_MAX];
@@ -2064,6 +2080,7 @@ internal int N3DS_FindOrDecodeTexture(s16 texPage, s16 clut, TexFormat format, N
 	int i, oldestSlot;
 	u32 oldestFrame;
 	u32 hashBucket;
+	u64 blocks = NATIVE_TEX_BLOCKS_ALL;
 	/* Set when a cell holds exactly this (page,clut,format) but its source VRAM
 	 * generation has moved -- i.e. the texture IS resident and we are re-decoding
 	 * it anyway. Separates the two miss causes; see s_decodeCacheStaleMisses.
@@ -2374,6 +2391,10 @@ decodeIntoSlot:
 			{
 				N3DS_DecodeAndTilePage(texPage, clut, format, view, 0, 0, decodeWidth, N3DS_DECODE_TEXTURE_DIM,
 				                        N3DS_DECODE_TEXTURE_DIM / 8, s_decodeScratch);
+				if (view != N3DS_TEXVIEW_OPAQUE)
+				{
+					blocks = NativeTexBlocks_Build(s_decodeScratch, N3DS_DECODE_TEXTURE_DIM / 8);
+				}
 			}
 			s_texdecFrameDecTicks += N3DS_GetTickCount() - texdecT0;
 		}
@@ -2422,6 +2443,7 @@ decodeIntoSlot:
 	s_decodeCache[oldestSlot].clutHash = curClutHash;
 	s_decodeCache[oldestSlot].lastUsedFrame = s_frameCounter;
 	s_decodeCache[oldestSlot].otherBumps = s_vramOtherBumps;
+	s_decodeCache[oldestSlot].blocks = blocks;
 	s_fullPageHashIdx[hashBucket] = (s16)oldestSlot;
 
 	return oldestSlot;
@@ -2465,6 +2487,7 @@ internal int N3DS_FindOrDecodeSubPageTexture(s16 texPage, s16 clut, TexFormat fo
 	int i, oldestSlot;
 	u32 oldestFrame;
 	u32 hashBucket;
+	u64 blocks = NATIVE_TEX_BLOCKS_ALL;
 	int sawStaleKeyMatch = 0;
 	int staleSawPageGen = 0;
 	int staleSawClutGen = 0;
@@ -2698,6 +2721,10 @@ decodeIntoSubSlot:
 			texdecEventT0 = texdecT0;
 			N3DS_DecodeAndTilePage(texPage, clut, format, view, tileX * 64, tileY * 64, N3DS_SUBPAGE_DIM, N3DS_SUBPAGE_DIM,
 			                        N3DS_SUBPAGE_DIM / 8, s_subpageDecodeScratch);
+			if (view != N3DS_TEXVIEW_OPAQUE)
+			{
+				blocks = NativeTexBlocks_Build(s_subpageDecodeScratch, N3DS_SUBPAGE_DIM / 8);
+			}
 			s_texdecFrameDecTicks += N3DS_GetTickCount() - texdecT0;
 		}
 		{
@@ -2740,6 +2767,7 @@ decodeIntoSubSlot:
 	}
 	s_subPageCache[oldestSlot].clutHash = curClutHash;
 	s_subPageCache[oldestSlot].lastUsedFrame = s_frameCounter;
+	s_subPageCache[oldestSlot].blocks = blocks;
 	s_subPageHashIdx[hashBucket] = (s16)oldestSlot;
 
 	return oldestSlot;
@@ -4820,6 +4848,9 @@ internal void N3DS_DrawBottomMapPass(void)
 		}
 	}
 	s_btmhSegCount = 0;
+#if CTR_NATIVE_DIRECT_EMIT
+	NativeHudDirect_NextFrame();
+#endif
 	memset(s_btmhFHas, 0, sizeof(s_btmhFHas));
 	if (!lean)
 	{
@@ -5341,7 +5372,7 @@ internal int N3DS_ResolveTriangleTexture_Impl(const GrVertex *v0, const GrVertex
 
 	if (!g_dbg_disableSubPage && (tileX0 == tileX1) && (tileY0 == tileY1))
 	{
-		int atlasIdx, physCellX, physCellY, subX, subY;
+		int atlasIdx, physCellX, physCellY, subX, subY, cell;
 		const u32 stamp = s_decodeCacheEvictions + s_subPageCacheEvictions + s_vramDirtyBumps;
 
 		if (g_dbg_resolveMemo && s_rmemoValid && (s_rmemoTier == 1) && (s_rmemoStamp == stamp) && (s_rmemoPage == texPage) && (s_rmemoClut == clut) &&
@@ -5357,8 +5388,10 @@ internal int N3DS_ResolveTriangleTexture_Impl(const GrVertex *v0, const GrVertex
 			return 1;
 		}
 
-		N3DS_SubCellIndexToAtlasCoord(N3DS_FindOrDecodeSubPageTexture(texPage, clut, format, view, tileX0, tileY0, minV),
-		                               &atlasIdx, &physCellX, &physCellY, &subX, &subY);
+		cell = N3DS_FindOrDecodeSubPageTexture(texPage, clut, format, view, tileX0, tileY0, minV);
+		s_resolveBlocks = s_subPageCache[cell].blocks;
+		s_resolveTiles = N3DS_SUBPAGE_DIM / 8;
+		N3DS_SubCellIndexToAtlasCoord(cell, &atlasIdx, &physCellX, &physCellY, &subX, &subY);
 		*outAtlasIdx = atlasIdx;
 		*outPixelBaseU = (physCellX * N3DS_DECODE_TEXTURE_DIM) + (subX * N3DS_SUBPAGE_DIM);
 		*outPixelBaseV = (physCellY * N3DS_DECODE_TEXTURE_DIM) + (subY * N3DS_SUBPAGE_DIM);
@@ -5385,7 +5418,7 @@ internal int N3DS_ResolveTriangleTexture_Impl(const GrVertex *v0, const GrVertex
 	}
 
 	{
-		int atlasIdx, cellX, cellY;
+		int atlasIdx, cellX, cellY, cell;
 		const u32 stamp = s_decodeCacheEvictions + s_subPageCacheEvictions + s_vramDirtyBumps;
 
 		if (g_dbg_resolveMemo && s_rmemoValid && (s_rmemoTier == 2) && (s_rmemoStamp == stamp) && (s_rmemoPage == texPage) && (s_rmemoClut == clut) &&
@@ -5401,7 +5434,10 @@ internal int N3DS_ResolveTriangleTexture_Impl(const GrVertex *v0, const GrVertex
 			return 0;
 		}
 
-		N3DS_CellIndexToAtlasCoord(N3DS_FindOrDecodeTexture(texPage, clut, format, view, minV), &atlasIdx, &cellX, &cellY);
+		cell = N3DS_FindOrDecodeTexture(texPage, clut, format, view, minV);
+		s_resolveBlocks = s_decodeCache[cell].blocks;
+		s_resolveTiles = N3DS_DECODE_TEXTURE_DIM / 8;
+		N3DS_CellIndexToAtlasCoord(cell, &atlasIdx, &cellX, &cellY);
 		*outAtlasIdx = atlasIdx;
 		*outPixelBaseU = cellX * N3DS_DECODE_TEXTURE_DIM;
 		*outPixelBaseV = cellY * N3DS_DECODE_TEXTURE_DIM;
@@ -6586,7 +6622,13 @@ void NativeRenderer_SwapWindow(void)
 				         (unsigned long)s_subPageCacheEvictions, subEvictionsWindow);
 				N3DS_DebugLog(cacheLine);
 
-				snprintf(cacheLine, sizeof(cacheLine), "[CTR-3DS] rmemo on=%d hits=%lu", g_dbg_resolveMemo, (unsigned long)s_resolveMemoHits);
+				snprintf(cacheLine, sizeof(cacheLine), "[CTR-3DS] rmemo on=%d hits=%lu emptyPassTris=%lu", g_dbg_resolveMemo, (unsigned long)s_resolveMemoHits,
+				         (unsigned long)s_emptyPassTris);
+#if CTR_NATIVE_DIRECT_EMIT
+				N3DS_DebugLog(cacheLine);
+				snprintf(cacheLine, sizeof(cacheLine), "[CTR-3DS] huddirect nodes=%lu by packet=%lu (last latch code %02x)", (unsigned long)s_hudDirectNodes,
+				         (unsigned long)s_hudPacketNodes, s_hudPacketCode);
+#endif
 				N3DS_DebugLog(cacheLine);
 
 				snprintf(cacheLine, sizeof(cacheLine),
@@ -7731,6 +7773,34 @@ void NativeRenderer_UpdateVertexBuffer(const GrVertex *vertices, int count)
 	s_pendingVertexCount = count;
 }
 
+/*
+ * Whether a triangle just resolved through the PASS1 or PASS2 view shows no
+ * texel of it (s_resolveBlocks is its cell's). Two kinds of UI keep one pass
+ * whatever its texels are:
+ *  - the pieces that go to the bottom screen are laid out by the box of their
+ *    vertices, so PASS2 stays and only PASS1 can go;
+ *  - other UI text is drawn from its resampled copy in PASS1 (N3DS_GlyphPrepare),
+ *    which does not look at the view.
+ */
+internal int N3DS_PassIsEmpty(const GrVertex *tri, N3DS_TexView view, int originU, int originV)
+{
+	extern int g_dbg_packetDepth;
+	const u32 stamp = tri[0].emitOrdinal;
+	const int minU = MIN3(tri[0].u, tri[1].u, tri[2].u), maxU = MAX3(tri[0].u, tri[1].u, tri[2].u);
+	const int minV = MIN3(tri[0].v, tri[1].v, tri[2].v), maxV = MAX3(tri[0].v, tri[1].v, tri[2].v);
+
+	if (!g_dbg_packetDepth || (stamp >= 0xFFC0u))
+	{
+		const int below = g_dbg_packetDepth && g_dbg_btmMap && ((stamp == PKTDEPTH_UI_STAMP_BTMMAP) || (stamp == PKTDEPTH_UI_STAMP_BTMFPS) || PKTDEPTH_UI_STAMP_IS_BTMHUD(stamp));
+
+		if (view != (below ? N3DS_TEXVIEW_PASS1 : N3DS_TEXVIEW_PASS2))
+		{
+			return 0;
+		}
+	}
+	return (s_resolveBlocks & NativeTexBlocks_Footprint(minU - originU, minV - originV, maxU - originU, maxV - originV, s_resolveTiles)) == 0;
+}
+
 void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 {
 	int i;
@@ -7957,6 +8027,15 @@ void NativeRenderer_DrawTriangles(int startVertex, int triangles)
 				N3DS_ResolveTriangleTexture(&triVerts[0], &triVerts[1], &triVerts[2], triVerts[0].page, triVerts[0].clut,
 				                             s_currentTexFormat, texView, &atlasIdx, &pixelBaseU, &pixelBaseV, &originU,
 				                             &originV);
+				if ((texView != N3DS_TEXVIEW_OPAQUE) && g_dbg_skipEmptyPass && N3DS_PassIsEmpty(triVerts, texView, originU, originV))
+				{
+					s_emptyPassTris++;
+					if (perfScopes)
+					{
+						NativePerf_EndScope(NATIVE_PERF_BUCKET_DRAW_TRIANGLES_RESOLVE);
+					}
+					continue;
+				}
 			}
 		}
 		if (perfScopes)

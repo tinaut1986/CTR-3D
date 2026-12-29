@@ -56,3 +56,6 @@ gcc -m32 -O2 -fno-pie -no-pie $defs -DCTR_NATIVE_MODEL_RENDERER=1 -D__3DS__ -I"$
 echo "== Karts cut by water or ice: NativeModelSplit_Compose vs the walk's steps (working tree)"
 gcc -O2 -w -DCTR_NATIVE -DBUILD=926 -fno-short-enums -I"$root/include" -I"$root" "$here/split_test.c" -o "$work/split" -lm
 "$work/split" 300000
+echo "== Blocks of a decoded texture cell vs its texels (working tree)"
+gcc -O2 -w -I"$root/include" "$here/tex_blocks_test.c" -o "$work/blocks"
+"$work/blocks" 200000
