@@ -78,6 +78,17 @@ static int RenderLists_FrustumRejectsCorner(const struct PushBufferFrustumPlane 
 	return MFC2_S(9) > 0;
 }
 
+#ifdef CTR_NATIVE
+// RenderLists_FrustumRejectsCorner's answer without the software GTE: IR1 is the
+// clamped (BK + L1*V) >> 12, so it is positive from 4096 up.
+static int RenderLists_FrustumRejectsCornerFast(const struct PushBufferFrustumPlane *plane, const s16 *point)
+{
+	const s64 sum = ((s64)(-2 * plane->halfDistance) << 12) + ((s64)plane->normal.x * point[0]) + ((s64)plane->normal.y * point[1]) + ((s64)plane->normal.z * point[2]);
+
+	return sum >= 4096;
+}
+#endif
+
 static int RenderLists_BoxPassesFrustum(struct PushBuffer *pb, const struct BoundingBox *box)
 {
 	s16 point[3];
@@ -94,7 +105,11 @@ static int RenderLists_BoxPassesFrustum(struct PushBuffer *pb, const struct Boun
 		plane = &pb->frustumPlanes[planeIndex];
 		RenderLists_SelectBoxCorner(box, pb->RenderListJmpIndex[planeIndex] & 7, point);
 
+#ifdef CTR_NATIVE
+		if (RenderLists_FrustumRejectsCornerFast(plane, point))
+#else
 		if (RenderLists_FrustumRejectsCorner(plane, point))
+#endif
 		{
 			return 0;
 		}
@@ -115,9 +130,20 @@ static int RenderLists_ProjectDistance(struct PushBuffer *pb, const struct Bound
 
 	RenderLists_SelectBoxCorner(box, pb->RenderListJmpIndex[5] & 7, point);
 
+#ifdef CTR_NATIVE
+	{
+		// SZ3 of RTPS with the matrix RenderLists_Load1P2PGteState loaded.
+		const MATRIX *m = &pb->matrix_ViewProj;
+		const s64 mac3 = ((s64)m->t[2] << 12) + ((s64)m->m[2][0] * point[0]) + ((s64)m->m[2][1] * point[1]) + ((s64)m->m[2][2] * point[2]);
+
+		distance = (int)(mac3 >> 12);
+		distance = (distance < 0) ? 0 : (distance > 0xffff) ? 0xffff : distance;
+	}
+#else
 	CTR_GteLoadS16TripletV0(point);
 	gte_rtps();
 	gte_stsz(&distance);
+#endif
 
 	return distance;
 }
