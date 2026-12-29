@@ -70,6 +70,11 @@ void N3DS_BottomUi_Frame(const struct N3DS_BottomUiGameInfo *gi);
  * (NULL when nothing changed, unless `force`: the first upload). */
 int N3DS_BottomUi_NeedsPaint(void);
 const unsigned short *N3DS_BottomUi_Paint(int force);
+/* The charging battery alone, so its animation costs no whole repaint. Moved: it
+ * is due. PaintBattery: draws it and returns the tiled contents, of which only
+ * the first `rows` rows of the picture changed (NULL: nothing to upload). */
+int N3DS_BottomUi_BatteryMoved(void);
+const unsigned short *N3DS_BottomUi_PaintBattery(int *rows);
 /* The first GPU pass ran: the CPU never blits the panel again. */
 void N3DS_BottomUi_NoteGpuOwned(void);
 

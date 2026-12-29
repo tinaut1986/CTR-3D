@@ -5726,7 +5726,7 @@ int N3DS_BottomPass_Wanted(int mapDrawing)
 	const int wasDrawing = s_lastMapDrawing;
 
 	s_lastMapDrawing = mapDrawing;
-	return mapDrawing || wasDrawing || N3DS_BottomUi_NeedsPaint();
+	return mapDrawing || wasDrawing || N3DS_BottomUi_NeedsPaint() || N3DS_BottomUi_BatteryMoved();
 }
 
 /*
@@ -5881,6 +5881,21 @@ int N3DS_BottomPass_Begin(int allowCache, const float *patch)
 	}
 	s_btmSinceFull = 0;
 	s_btmStats[0]++;
+
+	/* The charging battery moves only in the full frames that come anyway (a cached
+	 * one keeps its copy); outside a race it asks for a frame of its own. */
+	{
+		int rows = 0;
+		const unsigned short *battery = N3DS_BottomUi_PaintBattery(&rows);
+
+		if (battery != NULL)
+		{
+			const size_t bytes = (size_t)N3DS_BOTTOM_UI_TEX_W * (size_t)rows * 2U;
+
+			memcpy(s_bottomUiTex.data, battery, bytes);
+			N3DS_FlushDcache(s_bottomUiTex.data, (u32)bytes);
+		}
+	}
 
 	/* The UI picture: one quad over the texture's full 512x256 (the picture is
 	 * its top-left 320x240; the rest is off-panel). V FLIP as everywhere in

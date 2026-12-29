@@ -444,61 +444,105 @@ static int s_sysMcu = 0, s_sysPercent = -1;
 static char s_sysClock[8] = "--:--";
 static int ui_poll_system(void);
 
+/* Battery: 25x13 body (room for "100" in the 5x7 font) and a 2x5 nub, inside
+ * the picture's first BATT_ROWS rows (the tile rows PaintBattery uploads). */
+#define BATT_W 25
+#define BATT_H 13
+#define BATT_X (UI_W - 4 - BATT_W - 2)
+#define BATT_Y 7
+#define BATT_ROWS 24
+#define BATT_STEP_MS 200ULL
+#define BATT_PULSE 12 /* steps of one pulse of the frame */
+
+/* The step of the charging animation on the picture; -1: it does not move. */
+static volatile int s_battDrawn = -1;
+
+static int ui_batt_step(void)
+{
+	if (!s_sysCharging || (s_sysPercent < 0))
+	{
+		return -1;
+	}
+	/* 24 steps: three turns of the arrows, two pulses of the frame. */
+	return (int)((osGetTime() / BATT_STEP_MS) % 24ULL);
+}
+
+static void ui_draw_battery(int step)
+{
+	/* The pulse of the frame while charging, 0..16 towards the turbo's yellow. */
+	static const u8 glow[BATT_PULSE] = { 6, 6, 7, 9, 10, 12, 12, 12, 10, 9, 7, 6 };
+	const u16 edge = RGB(70, 28, 3);
+	u16 frame = COL_LABEL;
+	int col, row;
+
+	if (step >= 0)
+	{
+		const int g = glow[step % BATT_PULSE];
+		const int r5 = (frame >> 11) & 31, g5 = (frame >> 6) & 31, b5 = (frame >> 1) & 31;
+
+		frame = (u16)(((r5 + (((31 - r5) * g) / 16)) << 11) | ((g5 + (((25 - g5) * g) / 16)) << 6) |
+		              ((b5 + (((10 - b5) * g) / 16)) << 1) | 1);
+	}
+	ui_rect(BATT_X, BATT_Y, BATT_W, 1, frame);
+	ui_rect(BATT_X, BATT_Y + BATT_H - 1, BATT_W, 1, frame);
+	ui_rect(BATT_X, BATT_Y, 1, BATT_H, frame);
+	ui_rect(BATT_X + BATT_W - 1, BATT_Y, 1, BATT_H, frame);
+	ui_rect(BATT_X + BATT_W, BATT_Y + 4, 2, 5, frame);
+	if (s_sysPercent >= 0)
+	{
+		const int pct = (s_sysPercent > 100) ? 100 : s_sysPercent;
+		const int w = (pct * (BATT_W - 4) + 50) / 100;
+		const u16 fill = (pct <= 15) ? RGB(190, 60, 45) : (pct <= 30) ? RGB(190, 145, 40) : RGB(70, 155, 90);
+		char num[4];
+		int nx;
+
+		snprintf(num, sizeof(num), "%d", pct);
+		/* centred; the glyphs are 5 wide on a 6 px advance */
+		nx = BATT_X + ((BATT_W - (ui_text_w(1, num) - 1)) / 2);
+		if (step < 0)
+		{
+			if (w > 0)
+			{
+				ui_rect(BATT_X + 2, BATT_Y + 2, w, BATT_H - 4, fill);
+			}
+		}
+		else
+		{
+			/* Plugged in: a turbo pad. Its arrows run in from the nub, to the left.
+			 * The outline of the number may leave the fill: the inside is cleared. */
+			ui_rect(BATT_X + 1, BATT_Y + 1, BATT_W - 2, BATT_H - 2, TH->bar);
+			for (row = 0; row < BATT_H - 4; row++)
+			{
+				for (col = 0; col < w; col++)
+				{
+					const int k = (col - ((row < 4) ? (4 - row) : (row - 4)) + step + 8) & 7;
+
+					ui_rect(BATT_X + 2 + col, BATT_Y + 2 + row, 1, 1,
+					        ((k == 1) || (k == 2)) ? RGB(210, 109, 20) : (k < 4) ? RGB(157, 76, 13) : RGB(120, 52, 8));
+				}
+			}
+			ui_text_flat(nx - 1, BATT_Y + 3, edge, num);
+			ui_text_flat(nx + 1, BATT_Y + 3, edge, num);
+			ui_text_flat(nx, BATT_Y + 2, edge, num);
+			ui_text_flat(nx, BATT_Y + 4, edge, num);
+		}
+		ui_text_flat(nx, BATT_Y + 3, RGB(255, 255, 255), num);
+	}
+	else
+	{
+		ui_rect(BATT_X + 9, BATT_Y + 5, 7, 2, TH->faint);
+	}
+	s_battDrawn = step;
+}
+
 static void ui_draw_system(void)
 {
 	const u16 frame = COL_LABEL, dim = TH->faint;
 	const int cy = 13;
-	/* Battery: 25x13 body (room for "100" in the 5x7 font) and a 2x5 nub; the
-	 * charging bolt sits just left of it. */
-	const int bw = 25, bh = 13;
-	const int bx = UI_W - 4 - bw - 2, by = cy - 6;
-	const int wx = bx - 9 - 12;
+	const int wx = BATT_X - 16;
 	int i;
 
-	ui_rect(bx, by, bw, 1, frame);
-	ui_rect(bx, by + bh - 1, bw, 1, frame);
-	ui_rect(bx, by, 1, bh, frame);
-	ui_rect(bx + bw - 1, by, 1, bh, frame);
-	ui_rect(bx + bw, by + 4, 2, 5, frame);
-	if (s_sysPercent >= 0)
-	{
-		const int pct = (s_sysPercent > 100) ? 100 : s_sysPercent;
-		const int w = (pct * (bw - 4) + 50) / 100;
-		const u16 fill = s_sysCharging ? RGB(60, 160, 90)
-		                 : (pct <= 15) ? RGB(190, 60, 45)
-		                 : (pct <= 30) ? RGB(190, 145, 40)
-		                               : RGB(70, 155, 90);
-		char num[4];
-
-		if (w > 0)
-		{
-			ui_rect(bx + 2, by + 2, w, bh - 4, fill);
-		}
-		snprintf(num, sizeof(num), "%d", pct);
-		/* centred; the glyphs are 5 wide on a 6 px advance */
-		ui_text_flat(bx + ((bw - (ui_text_w(1, num) - 1)) / 2), by + 3, RGB(255, 255, 255), num);
-		if (s_sysCharging)
-		{
-			/* plugged in: a lightning bolt left of the battery (5x8, bit 4 = left) */
-			static const u8 bolt[8] = { 0x03, 0x06, 0x0C, 0x1E, 0x07, 0x06, 0x0C, 0x18 };
-			int row, col;
-
-			for (row = 0; row < 8; row++)
-			{
-				for (col = 0; col < 5; col++)
-				{
-					if (bolt[row] & (0x10 >> col))
-					{
-						ui_rect(bx - 7 + col, by + 2 + row, 1, 1, RGB(255, 245, 160));
-					}
-				}
-			}
-		}
-	}
-	else
-	{
-		ui_rect(bx + 9, by + 5, 7, 2, dim);
-	}
+	ui_draw_battery(ui_batt_step());
 	for (i = 0; i < 3; i++)
 	{
 		const int h = 3 + (i * 2);
@@ -1884,7 +1928,7 @@ static void ui_draw_all(void)
  * Morton inside a tile (x bits even, y bits odd) -- the same addressing as
  * N3DS_TileVRAMDisplayChunk. Row 0 of the picture is memory row 0 (the top of
  * the image samples at V = 2048 in the quad, see N3DS_BottomUiDrawQuad). */
-static void ui_tile(void)
+static void ui_tile(int rows)
 {
 	static u8 morton[64];
 	static int ready = 0;
@@ -1901,7 +1945,7 @@ static void ui_tile(void)
 		}
 		ready = 1;
 	}
-	for (y = 0; y < UI_H; y++)
+	for (y = 0; y < rows; y++)
 	{
 		const u16 *src = &s_pix[y * UI_W];
 		const int tileRow = (y >> 3) * (N3DS_BOTTOM_UI_TEX_W / 8);
@@ -2671,7 +2715,25 @@ const unsigned short *N3DS_BottomUi_Paint(int force)
 	}
 	s_dirty = 0;
 	ui_draw_all();
-	ui_tile();
+	ui_tile(UI_H);
+	return s_tiled;
+}
+
+int N3DS_BottomUi_BatteryMoved(void)
+{
+	return (s_battDrawn >= 0) && (ui_batt_step() != s_battDrawn);
+}
+
+const unsigned short *N3DS_BottomUi_PaintBattery(int *rows)
+{
+	/* Before the first full picture, or with one waiting, that one has it all. */
+	if (s_dirty || !N3DS_BottomUi_BatteryMoved())
+	{
+		return NULL;
+	}
+	ui_draw_battery(ui_batt_step());
+	ui_tile(BATT_ROWS);
+	*rows = BATT_ROWS;
 	return s_tiled;
 }
 
