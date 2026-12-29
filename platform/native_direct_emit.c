@@ -603,6 +603,47 @@ force_inline s16 HudDirect_X(int x)
 	return (s16)N3DS_UiEdgeExtend((int)(s16)NativeWide_UiShiftX(x));
 }
 
+/*
+ * The top screen keeps its own copy of the HUD while it is not only below (AUTO-HIDE
+ * off, or another tab up), and of retail's map: the same rules as
+ * NativeRenderer_DrawTriangles. The list's rows 5..8 and its highlight bar exist
+ * below only.
+ */
+internal int HudDirect_TopCopy(void)
+{
+	const int group = s_uihudNodeGroup;
+
+	if (group != 0)
+	{
+		return (group != N3DS_BTMH_G_LISTX) && (group != N3DS_BTMH_G_LISTBAR) && !N3DS_BottomUi_HudBelowWanted();
+	}
+	return g_dbg_mapBoth && ((g_dbg_mapBoth >= 2) || NativeGpu_UiMapRetailTop());
+}
+
+/* One triangle to the bottom list of its group, and to the top screen's ordered UI
+ * list (at the UI's pinned depth) when it keeps a copy. */
+internal void HudDirect_Append(int group, int blend, int textured, int atlas, const N3DS_Vertex *tri, int topCopy)
+{
+	N3DS_Vertex *dst = (group != 0) ? N3DS_BtmHudAppend(group, blend, textured, atlas) : N3DS_BtmMapAppend(blend, textured, atlas);
+	int k;
+
+	if (dst != NULL)
+	{
+		dst[0] = tri[0];
+		dst[1] = tri[1];
+		dst[2] = tri[2];
+	}
+	if (topCopy && ((dst = N3DS_UiOrderAppend(blend, textured, atlas)) != NULL))
+	{
+		for (k = 0; k < 3; k++)
+		{
+			dst[k] = tri[k];
+			dst[k].z = (s16)(0xFFFFu - 32768);
+			dst[k].w = (s16)(0xFFFFu - 32768);
+		}
+	}
+}
+
 /* LINE_F2 / F3 / F4 / G2 (the speedometer): the one-pixel-wide quads of
  * LineSwapSourceVerts + MakeLineArray. */
 internal u32 HudDirect_EmitLine(const u32 *words, u32 len, int emit)
@@ -615,6 +656,7 @@ internal u32 HudDirect_EmitLine(const u32 *words, u32 len, int emit)
 	const int blend = (code & 2u) ? (int)GET_TPAGE_BLEND(activeDrawEnv.tpage) : 0;
 	const s16 z = HudDirect_Z(group);
 	const u32 primLen = gouraud ? 4u : ((lines == 1) ? 3u : (u32)(lines + 3));
+	const int topCopy = emit && HudDirect_TopCopy();
 	float ofsX, ofsY;
 	int i, k;
 
@@ -634,7 +676,6 @@ internal u32 HudDirect_EmitLine(const u32 *words, u32 len, int emit)
 		u32 ca = words[0], cb = gouraud ? words[2] : words[0];
 		int x0 = (int)(s16)a, y0 = (int)(s16)(a >> 16), x1 = (int)(s16)b, y1 = (int)(s16)(b >> 16);
 		N3DS_Vertex q[4]; /* the corners in triangle order: 0,1,2 and 1,2,3 */
-		N3DS_Vertex *dst;
 
 		if ((x0 > x1) || ((y0 > y1) && (x0 == x1)))
 		{
@@ -677,13 +718,7 @@ internal u32 HudDirect_EmitLine(const u32 *words, u32 len, int emit)
 		}
 		for (k = 0; k < 2; k++)
 		{
-			dst = (group != 0) ? N3DS_BtmHudAppend(group, blend, 0, N3DS_WHITE_ATLAS) : N3DS_BtmMapAppend(blend, 0, N3DS_WHITE_ATLAS);
-			if (dst != NULL)
-			{
-				dst[0] = q[k];
-				dst[1] = q[k + 1];
-				dst[2] = q[k + 2];
-			}
+			HudDirect_Append(group, blend, 0, N3DS_WHITE_ATLAS, &q[k], topCopy);
 		}
 	}
 	return primLen;
@@ -702,6 +737,7 @@ internal u32 HudDirect_EmitPoly(const u32 *words, u32 len, int emit)
 	const int numVerts = quad ? 4 : 3;
 	const int numTris = quad ? 2 : 1;
 	const u32 primLen = 1u + ((u32)numVerts * (textured ? 2u : 1u)) + (gouraud ? (u32)(numVerts - 1) : 0u);
+	const int topCopy = emit && HudDirect_TopCopy();
 	u32 xy[4], rgb[4];
 	u32 uvw[4] = {0, 0, 0, 0};
 	N3DS_Vertex sv[4];
@@ -806,7 +842,7 @@ internal u32 HudDirect_EmitPoly(const u32 *words, u32 len, int emit)
 		for (t = 0; t < numTris; t++)
 		{
 			const GrVertex *tri = &tv[t];
-			N3DS_Vertex *dst;
+			N3DS_Vertex dst[3];
 			int k;
 
 			if (textured)
@@ -830,11 +866,6 @@ internal u32 HudDirect_EmitPoly(const u32 *words, u32 len, int emit)
 				}
 			}
 			drawn |= 1 << t;
-			dst = (group != 0) ? N3DS_BtmHudAppend(group, passBlend, textured, atlas) : N3DS_BtmMapAppend(passBlend, textured, atlas);
-			if (dst == NULL)
-			{
-				continue;
-			}
 			dst[0] = sv[t];
 			dst[1] = sv[t + 1];
 			dst[2] = sv[t + 2];
@@ -856,6 +887,7 @@ internal u32 HudDirect_EmitPoly(const u32 *words, u32 len, int emit)
 					dst[k].v = (s16)((2047 - ((pbV + ((int)tri[k].v - oV)) << 1)) + (((int)tri[k].v == insetV) ? 2 : 0));
 				}
 			}
+			HudDirect_Append(group, passBlend, textured, atlas, dst, topCopy);
 		}
 	}
 	return primLen;
@@ -930,6 +962,12 @@ internal int HudDirect_TryNode(const u32 *words, u32 len)
 #endif
 	    && HudDirect_Walk(words, len, 0))
 	{
+		/* The top screen's list is shared with the UI that goes by packet: what is
+		 * waiting goes in first, or this would land under it. */
+		if (HudDirect_TopCopy() && NativeGpu_HasPendingSplits())
+		{
+			DrawAllSplits();
+		}
 		(void)HudDirect_Walk(words, len, 1);
 		s_hudDirectNodes++;
 		return 1;
