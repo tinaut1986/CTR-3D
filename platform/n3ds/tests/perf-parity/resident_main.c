@@ -70,6 +70,7 @@ u32 NativeGpuLinks_FromHostPointer(const void *p) { return (u32)(uintptr_t)p & 0
 #include "platform/native_gte_core.c"
 #include "platform/native_inline_c.c"
 #include "platform/native_model_gate.c"
+#include "game/OwnView.c"
 #include "game/RenderBucket/RenderBucket_QueueExecute.c"
 
 /* ---- what the resident file takes from the renderer and the backend */
