@@ -3,8 +3,9 @@
  * nothing but opaque poly prims, emits packet -> merge bin directly, skipping
  * the GrVertex/split path. Byte-parity with the normal path is the design
  * invariant (see DirectEmit_WalkNode). A node with any draw-env prim,
- * non-poly prim, semi-trans poly, TF_16_BIT textured poly (framebuffer
- * feedback), or malformed tiling stays on the normal path. PC: count-only,
+ * non-poly prim or malformed tiling stays on the normal path, and so do the
+ * marked screen-copy tiles. Semi-transparent polys of the 3D view have their
+ * own walker (FxDirect_*, below). PC: count-only,
  * TryNode always returns 0.
  *
  * This file is part of the main.c unity TU and is included AFTER
@@ -36,6 +37,13 @@
 int g_dbg_directEmit = 1;
 #else
 int g_dbg_directEmit = 0;
+#endif
+
+#ifdef __3DS__
+/* Effects of the 3D view (smoke, sparks, shadows, tyres, skid marks, the heat
+ * warp) straight to their vertex lists. dumpreq `fxdirect`. */
+int g_dbg_fxDirect = 1;
+global_variable u32 s_fxDirectNodes;
 #endif
 
 /* Node-skip reasons, one per node (first disqualifier wins). */
@@ -117,6 +125,7 @@ force_inline int DirectEmit_WalkNodeImpl(const u32 *words, u32 len, int emit, in
 
 #ifdef __3DS__
 	float ofsX = 0.0f, ofsY = 0.0f;
+	bool feedback = false; /* the last prim samples the page being drawn */
 
 	if (emit)
 	{
@@ -178,6 +187,16 @@ force_inline int DirectEmit_WalkNodeImpl(const u32 *words, u32 len, int emit, in
 			 * the POLY_FT/GT struct layout. */
 			if (textured && (GetTPageFormat((int)(s16)(uvw[1] >> 16)) == TF_16_BIT))
 			{
+#ifdef __3DS__
+				/* The heat warp (game/Torch.c): the picture it samples is the
+				 * renderer's capture of the last frame, so the only thing the
+				 * packet path adds is the barrier, made below. The marked tiles
+				 * (clock blur, pause picture) are not plain polys. */
+				const u32 pads = quadPrim ? ((uvw[2] >> 16) | (uvw[3] & 0xFFFF0000u)) : 0;
+
+				if (!g_dbg_fxDirect || (quadPrim && !gouraud && ((pads == ((u32)NATIVE_FBBLUR_MARK1 | ((u32)NATIVE_FBBLUR_MARK2 << 16))) ||
+				                                                 (pads == ((u32)NATIVE_PAUSEBG_MARK1 | ((u32)NATIVE_PAUSEBG_MARK2 << 16))))))
+#endif
 				return DEMIT_SKIP_FMT16;
 			}
 
@@ -215,6 +234,14 @@ force_inline int DirectEmit_WalkNodeImpl(const u32 *words, u32 len, int emit, in
 				if (textured)
 				{
 					activeDrawEnv.tpage = rawTPage;
+				}
+				if (!isNullFT3)
+				{
+					feedback = textured && NativeGpu_TPageOverlapsActiveDrawPage((int)rawTPage);
+					if (feedback)
+					{
+						NativeGpu_PrepareFramebufferFeedback((int)rawTPage);
+					}
 				}
 
 				/* One stamp per prim, unconditionally -- the normal path's
@@ -473,10 +500,12 @@ force_inline int DirectEmit_WalkNodeImpl(const u32 *words, u32 len, int emit, in
 #ifdef __3DS__
 	if (emit)
 	{
-		/* Every fast-path prim is non-feedback, and AddSplit's non-feedback
-		 * branch clears this flag per prim -- keep the feedback-run state
-		 * machine seeing the same sequence it would have. */
-		s_gpu.framebufferFeedbackRunActive = false;
+		/* AddSplit clears this flag for every prim that is not feedback -- keep
+		 * the feedback-run state machine seeing the same sequence. */
+		if (!feedback)
+		{
+			s_gpu.framebufferFeedbackRunActive = false;
+		}
 	}
 #endif
 
@@ -940,6 +969,286 @@ internal int HudDirect_TryNode(const u32 *words, u32 len)
 }
 #endif
 
+#ifdef __3DS__
+/*
+ * Semi-transparent polys of the 3D view -> the open blend run.
+ *
+ * By packet each one is a split of its own, converted to GrVertex and walked by
+ * DrawTriangles twice (PS1 semi-transparency is per texel: PASS1 the opaque ones,
+ * PASS2 the blended ones). Here its vertices are written once, and only to the
+ * passes with something to show. The blend run is ordered: packets waiting in the
+ * splits are drawn first, so both paths land in walk order.
+ *
+ * The player's own exhaust is held for after the model pass, as its splits are
+ * (NativeGpu_CaptureDeferredSmoke).
+ */
+#define FXDIRECT_SMOKE_TRIS 256
+typedef struct
+{
+	N3DS_Vertex v[3];
+	u8 blend, untextured, atlas;
+} FxDirectTri;
+global_variable FxDirectTri s_fxSmoke[FXDIRECT_SMOKE_TRIS];
+global_variable int s_fxSmokeCount;
+
+/* One triangle where NativeRenderer_DrawTriangles would put it in a merged frame. */
+internal void FxDirect_Append(const N3DS_Vertex *tri, int blend, int untextured, int atlas)
+{
+	N3DS_Vertex *dst;
+
+	if (blend == 0)
+	{
+		const int bin = untextured ? N3DS_MERGE_UNTEX_BIN : atlas;
+
+		if ((s_mergeBinUsed[bin] + 3) > N3DS_MERGE_BIN_CAP_VERTS)
+		{
+			N3DS_MergeSpillBin(bin);
+		}
+		dst = &s_mergeBinVerts[bin][s_mergeBinUsed[bin]];
+		s_mergeBinUsed[bin] += 3;
+	}
+	else
+	{
+		if ((s_runVertCount > 0) && ((untextured != s_runUntextured) || (blend != s_runBlendMode)))
+		{
+			N3DS_MergeCloseBlendRun(N3DS_BLEND_CLOSE_STATE);
+		}
+		s_runUntextured = untextured;
+		s_runBlendMode = blend;
+		if ((atlas != s_runAtlas) || ((s_runVertCount + 3) > N3DS_MAX_RUN_VERTICES))
+		{
+			if ((atlas != s_runAtlas) && (s_runVertCount > 0))
+			{
+				s_atlasSwitchFlushes++;
+			}
+			N3DS_MergeCloseBlendRun(N3DS_BLEND_CLOSE_ATLAS);
+			s_runAtlas = atlas;
+		}
+		dst = &s_convertScratch[s_runVertCount];
+		s_runVertCount += 3;
+	}
+	dst[0] = tri[0];
+	dst[1] = tri[1];
+	dst[2] = tri[2];
+}
+
+/* Before NativeGpu_DrawDeferredSmoke, which draws what went by packet. */
+internal void NativeFxDirect_DrawSmoke(void)
+{
+	int i;
+
+	for (i = 0; i < s_fxSmokeCount; i++)
+	{
+		FxDirect_Append(s_fxSmoke[i].v, s_fxSmoke[i].blend, s_fxSmoke[i].untextured, s_fxSmoke[i].atlas);
+	}
+	s_fxSmokeCount = 0;
+}
+
+/* One poly at words[0]: its length, or 0 (nothing done) when it is not one this
+ * path draws. Checks only without `emit`. */
+internal u32 FxDirect_EmitPoly(const u32 *words, u32 len, int emit)
+{
+	const u32 code = words[0] >> 24;
+	const int gouraud = (code & 0x10u) != 0;
+	const int quad = (code & 0x08u) != 0;
+	const int textured = (code & 0x04u) != 0;
+	const int numVerts = quad ? 4 : 3;
+	const int numTris = quad ? 2 : 1;
+	const u32 primLen = 1u + ((u32)numVerts * (textured ? 2u : 1u)) + (gouraud ? (u32)(numVerts - 1) : 0u);
+	u32 xy[4], rgb[4];
+	u32 uvw[4] = {0, 0, 0, 0};
+	N3DS_Vertex sv[4];
+	GrVertex tv[4];
+	u16 stamp, depth[4], par[4];
+	float ofsX, ofsY;
+	u32 c = 1;
+	int v, t, pass, tpage, blend, smoke, oneTile = 0;
+	TexFormat fmt = TF_4_BIT;
+
+	if ((code < 0x20u) || (code > 0x3Fu) || ((code & 2u) == 0) || (primLen > len))
+	{
+		return 0;
+	}
+	rgb[0] = words[0];
+	for (v = 0; v < numVerts; v++)
+	{
+		if (v > 0)
+		{
+			rgb[v] = gouraud ? words[c++] : rgb[0];
+		}
+		xy[v] = words[c++];
+		if (textured)
+		{
+			uvw[v] = words[c++];
+		}
+	}
+	tpage = textured ? (int)(s16)(uvw[1] >> 16) : activeDrawEnv.tpage;
+	if (!emit)
+	{
+		if (textured)
+		{
+			return (GetTPageFormat(tpage) == TF_16_BIT) || (!quad && !gouraud && (xy[0] == 0xFFFFFFFFu) && (xy[1] == 0xFFFFFFFFu) && (xy[2] == 0xFFFFFFFFu))
+			           ? 0
+			           : primLen;
+		}
+		if (!gouraud && quad)
+		{
+			/* May be a fill of the view (a fade), which the wide window stretches
+			 * (NativeWide_ExtendFlatFill): left to the parser. */
+			const int dx = (int)(s16)xy[3] - (int)(s16)xy[0], dy = (int)(s16)(xy[3] >> 16) - (int)(s16)(xy[0] >> 16);
+			const int ex = (int)(s16)xy[2] - (int)(s16)xy[1], ey = (int)(s16)(xy[2] >> 16) - (int)(s16)(xy[1] >> 16);
+
+			if ((abs(dx) >= 128) || (abs(ex) >= 128) || (abs(dy) >= 54) || (abs(ey) >= 54))
+			{
+				return 0;
+			}
+		}
+		return primLen;
+	}
+
+	if (textured)
+	{
+		activeDrawEnv.tpage = (s16)tpage;
+		fmt = GetTPageFormat(tpage);
+	}
+	/* Quads only, as the parser: address-keyed, by the packet's own tag. */
+	smoke = quad && !gouraud && g_dbg_smokeDefer && NativeGpu_IsSmokePacket((uintptr_t)(words - P_LEN));
+	s_gpu.framebufferFeedbackRunActive = false;
+	{
+		const int resolved = PacketDepth_ResolvePacked(xy, numVerts, &stamp, depth, par);
+		const u16 ordinal = NativeGpu_NextDepthStamp();
+
+		s_gpu.emitOrdinal++;
+		NativeGpu_RecordContentAdvance();
+		if (!resolved)
+		{
+			for (v = 0; v < numVerts; v++)
+			{
+				depth[v] = ordinal;
+				par[v] = ordinal;
+			}
+		}
+	}
+	DrawEnvOffset(&ofsX, &ofsY);
+	for (v = 0; v < numVerts; v++)
+	{
+		sv[v].x = (s16)((float)(s16)(xy[v] & 0xFFFFu) + ofsX);
+		sv[v].y = (s16)((float)(s16)(xy[v] >> 16) + ofsY);
+		sv[v].z = (s16)((int)depth[v] - 32768);
+		sv[v].w = (s16)((int)par[v] - 32768);
+		sv[v].u = (s16)(((N3DS_WHITE_CELL_X * N3DS_DECODE_TEXTURE_DIM + (N3DS_DECODE_TEXTURE_DIM / 2)) << 1) + 1);
+		sv[v].v = (s16)(2047 - ((N3DS_WHITE_CELL_Y * N3DS_DECODE_TEXTURE_DIM + (N3DS_DECODE_TEXTURE_DIM / 2)) << 1));
+		if (!gouraud && ((code & 1u) != 0))
+		{
+			sv[v].r = sv[v].g = sv[v].b = 128;
+		}
+		else
+		{
+			sv[v].r = (u8)rgb[v];
+			sv[v].g = (u8)(rgb[v] >> 8);
+			sv[v].b = (u8)(rgb[v] >> 16);
+		}
+		sv[v]._pad = 0;
+		tv[v].u = (u8)uvw[v];
+		tv[v].v = (u8)(uvw[v] >> 8);
+	}
+
+	if (textured && quad)
+	{
+		const u32 tile = ((uvw[0] ^ uvw[1]) | (uvw[0] ^ uvw[2]) | (uvw[0] ^ uvw[3])) & 0xC0C0u;
+
+		oneTile = (tile == 0) && !g_dbg_disableSubPage;
+	}
+	blend = (int)GET_TPAGE_BLEND(tpage);
+	for (pass = textured ? 1 : 2; pass <= 2; pass++)
+	{
+		const int passBlend = (pass == 1) ? 0 : blend;
+		int atlas = N3DS_WHITE_ATLAS, pbU = 0, pbV = 0, oU = 0, oV = 0;
+
+		for (t = 0; t < numTris; t++)
+		{
+			const GrVertex *tri = &tv[t];
+			N3DS_Vertex out[3];
+			int k;
+
+			if (textured)
+			{
+				/* A quad inside one 64x64 tile has one cell for both triangles. */
+				if ((t == 0) || !oneTile)
+				{
+					N3DS_ResolveTriangleTexture(&tri[0], &tri[1], &tri[2], GetTPageBase(tpage), (s16)(uvw[0] >> 16), fmt,
+					                            (pass == 1) ? N3DS_TEXVIEW_PASS1 : N3DS_TEXVIEW_PASS2, &atlas, &pbU, &pbV, &oU, &oV);
+				}
+				if (g_dbg_skipEmptyPass)
+				{
+					const int minU = MIN3(tri[0].u, tri[1].u, tri[2].u), maxU = MAX3(tri[0].u, tri[1].u, tri[2].u);
+					const int minV = MIN3(tri[0].v, tri[1].v, tri[2].v), maxV = MAX3(tri[0].v, tri[1].v, tri[2].v);
+
+					if ((s_resolveBlocks & NativeTexBlocks_Footprint(minU - oU, minV - oV, maxU - oU, maxV - oV, s_resolveTiles)) == 0)
+					{
+						continue;
+					}
+				}
+			}
+			for (k = 0; k < 3; k++)
+			{
+				out[k] = sv[t + k];
+				if (textured)
+				{
+					out[k].u = (s16)(((pbU + ((int)tri[k].u - oU)) << 1) + 1);
+					out[k].v = (s16)(2047 - ((pbV + ((int)tri[k].v - oV)) << 1));
+				}
+			}
+			if (!smoke)
+			{
+				FxDirect_Append(out, passBlend, !textured, atlas);
+			}
+			else if (s_fxSmokeCount < FXDIRECT_SMOKE_TRIS)
+			{
+				FxDirectTri *held = &s_fxSmoke[s_fxSmokeCount++];
+
+				held->v[0] = out[0];
+				held->v[1] = out[1];
+				held->v[2] = out[2];
+				held->blend = (u8)passBlend;
+				held->untextured = (u8)!textured;
+				held->atlas = (u8)atlas;
+			}
+		}
+	}
+	return primLen;
+}
+
+/* A node of semi-transparent polys: 1 when it was emitted here. `active` is
+ * DirectEmit_NodeActive's (merged frame, not UI). */
+internal int FxDirect_TryNode(const u32 *words, u32 len)
+{
+	u32 w, n;
+
+	if (!g_dbg_fxDirect || !g_dbg_stPass1 || !g_dbg_stPass2 || !activeDrawEnv.dfe || (activeDrawEnv.clip.w <= 0) || (activeDrawEnv.clip.h <= 0) ||
+	    s_skyNodeActive || s_glowNodeActive || s_menubdNodeActive || GTECapture_NodeExempt() || (GTECapture_NodePaintNear() != 0))
+	{
+		return 0;
+	}
+	for (w = 0; w < len; w += n)
+	{
+		if ((n = FxDirect_EmitPoly(&words[w], len - w, 0)) == 0)
+		{
+			return 0;
+		}
+	}
+	if (NativeGpu_HasPendingSplits())
+	{
+		DrawAllSplits();
+	}
+	for (w = 0; w < len; w += FxDirect_EmitPoly(&words[w], len - w, 1))
+	{
+	}
+	s_fxDirectNodes++;
+	return 1;
+}
+#endif
+
 /*
  * Called from ParsePrimitivesLinkedList per OT node (after the tagLength
  * validity checks, before the parse loop). Returns 1 when the node was fully
@@ -982,6 +1291,10 @@ internal int NativeDirectEmit_TryNode(const u8 *packet, u32 tagLength)
 	{
 		const u32 code = words[0] >> 24;
 
+		if (((code & 0xE2u) == 0x22u) && FxDirect_TryNode(words, tagLength))
+		{
+			return 1;
+		}
 		if ((code >= 0x20u) && (code <= 0x3Fu))
 		{
 			const int numVerts = (code & 0x08u) ? 4 : 3;
