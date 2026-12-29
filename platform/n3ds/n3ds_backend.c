@@ -6540,6 +6540,11 @@ unsigned int N3DS_ReadButtons(void)
 	 *                  own controller gate): `padmux N` drives pad N with the
 	 *                  3DS buttons, 0 = off (retail single-pad bus), bare =
 	 *                  cycle the driven pad.
+	 *   netauto 1   -- multiplayer: this console's player presses X by itself.
+	 *   ownview N   -- one player per console (include/ctr_own_view.h): draw
+	 *                  only player N (1-4), full screen; 0 = split screen.
+	 *                  Set it in the menus, with padmux on: the layout is
+	 *                  chosen when the race loads.
 	 *   vol [N]     -- output-stage gain, percent of SPU-faithful amplitude
 	 *                  (retail's 0x3fff master is half digital scale, so 200
 	 *                  = full scale and the default). Bare resets to default.
@@ -7296,6 +7301,30 @@ unsigned int N3DS_ReadButtons(void)
 						snprintf(msg, sizeof(msg), "[CTR-3DS] padmux: 4 pads connected, driving pad %d", state);
 						N3DS_DebugLog(msg);
 					}
+				}
+				else if (strncmp(word, "netauto", 7) == 0)
+				{
+					/* Multiplayer: this console's player drives itself. */
+					extern int g_netAutoPad;
+
+					g_netAutoPad = atoi(word + 7);
+				}
+				else if (strncmp(word, "ownview", 7) == 0)
+				{
+					/* One player per console: which player this one draws. */
+					extern int g_ownView;
+					const char *arg = word + 7;
+					char msg[80];
+					int player;
+
+					while ((*arg == ' ') || (*arg == '\t'))
+					{
+						arg++;
+					}
+					player = atoi(arg);
+					g_ownView = ((player >= 1) && (player <= 4)) ? (player - 1) : -1;
+					snprintf(msg, sizeof(msg), "[CTR-3DS] ownview: %d (0 = split screen)", g_ownView + 1);
+					N3DS_DebugLog(msg);
 				}
 				else if (strncmp(word, "vol", 3) == 0)
 				{

@@ -139,7 +139,7 @@ void UI_BattleDrawHeadArrows(struct Driver *player)
 		arrowBaseYOffset = UI_BATTLE_HEAD_ARROW_Y_OFFSET_3P4P;
 
 		// If numPlyrCurrGame is less than 3
-		if (numPlyr < UI_BATTLE_HEAD_ARROW_SPLIT_PLAYER_COUNT)
+		if (OwnView_Num() < UI_BATTLE_HEAD_ARROW_SPLIT_PLAYER_COUNT)
 		{
 			arrowBaseYOffset = UI_BATTLE_HEAD_ARROW_Y_OFFSET_1P2P;
 		}
@@ -600,7 +600,7 @@ void UI_DrawLapCount(s16 posX, int posY, int unusedScale, struct Driver *d)
 
 	gGT = sdata->gGT;
 	numLaps = gGT->numLaps;
-	numPlyrCurrGame = gGT->numPlyrCurrGame;
+	numPlyrCurrGame = OwnView_Num();
 
 	currLap = d->lapIndex + 1;
 

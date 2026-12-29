@@ -344,7 +344,7 @@ void CAM_ClearScreen(struct GameTracker *gGT)
 	struct DB *backDB = gGT->backBuffer;
 	TILE *tile = backDB->primMem.cursor;
 
-	for (s32 loop = 0; loop < numPlyr; loop++)
+	for (s32 loop = OwnView_First(numPlyr); loop < OwnView_End(numPlyr); loop++)
 	{
 		struct PushBuffer *pb = &gGT->pushBuffer[loop];
 		uint32_t *endOT = &pb->ptrOT[0x3FF];
@@ -563,7 +563,7 @@ void CAM_StartOfRace(struct CameraDC *cDC)
 // NOTE(aalhendi): ASM-verified NTSC-U 926 0x80018d9c-0x80018e38.
 void CAM_EndOfRace_Battle(struct CameraDC *cDC, struct Driver *d)
 {
-	s32 height = data.Spin360_heightOffset_cameraPos[(s32)sdata->gGT->numPlyrCurrGame];
+	s32 height = data.Spin360_heightOffset_cameraPos[OwnView_Num()];
 	// 60fps: spin speed, halved at its consumer CAM_FollowDriver_Spin360
 	// (ModSDK CAM_07 FPS_HALF(0xffe5) here, which is 0x7ff2, not -13)
 	cDC->transitionTo.pos.x = 0xffe5;
@@ -590,7 +590,7 @@ void CAM_EndOfRace(struct CameraDC *cDC, struct Driver *d)
 #if BUILD > SepReview
 
 	// If not in Battle Mode and track path points exist and game is on 1P or 2P mode
-	if (((gGT->gameMode1 & BATTLE_MODE) == 0) && (1 < gGT->level1->ptrSpawnType1->count) && (gGT->numPlyrCurrGame < 3))
+	if (((gGT->gameMode1 & BATTLE_MODE) == 0) && (1 < gGT->level1->ptrSpawnType1->count) && (OwnView_Num() < 3))
 	{
 		// Activate end-of-race cDC flag in CameraDC struct
 		cDC->flags |= CAMERA_FLAG_ARCADE_END_OF_RACE_REQUESTED;
@@ -1060,7 +1060,7 @@ void CAM_LookAtPosition(struct CameraScratchWork *scratchWork, Vec3 *positions, 
 	struct CameraScratch *cam = &scratchWork->camera;
 
 	s32 dirX = desiredPos->x - (positions->x >> 8);
-	s32 dirY = desiredPos->y - ((positions->y >> 8) + data.Spin360_heightOffset_driverPos[(s32)sdata->gGT->numPlyrCurrGame]);
+	s32 dirY = desiredPos->y - ((positions->y >> 8) + data.Spin360_heightOffset_driverPos[OwnView_Num()]);
 	s32 dirZ = desiredPos->z - (positions->z >> 8);
 
 	cam->dir.x = dirX;
@@ -1224,7 +1224,7 @@ void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, SVec3 *push
 	}
 
 	uVar8 = 0;
-	if (gGT->numPlyrCurrGame != 2)
+	if (OwnView_Num() != 2)
 	{
 		uVar8 = 0xff9c;
 	}
@@ -1315,7 +1315,7 @@ void CAM_FollowDriver_Normal(struct CameraDC *cDC, struct Driver *d, SVec3 *push
 	cam->pos.z += cam->delta.z;
 
 	uVar8 = 0;
-	if (gGT->numPlyrCurrGame != 2)
+	if (OwnView_Num() != 2)
 	{
 		uVar8 = 0xff9c;
 	}
@@ -2009,7 +2009,7 @@ void CAM_ThTick(struct Thread *t)
 	}
 
 	ptrZoomData = &data.NearCam4x3;
-	if (gGT->numPlyrCurrGame == 2)
+	if (OwnView_Num() == 2)
 	{
 		ptrZoomData = &data.NearCam8x3;
 	}

@@ -26,7 +26,7 @@ extern void NativeGpu_MarkUiHudRange(uintptr_t start, uintptr_t end, int group);
 	{                                                                                                       \
 		uintptr_t hudPrimStart_ = (uintptr_t)gGT->backBuffer->primMem.cursor;                               \
 		__VA_ARGS__;                                                                                        \
-		if (numPlyr == 1)                                                                                   \
+		if ((numPlyr == 1) && !g_ownViewHudHidden)                                                          \
 		{                                                                                                   \
 			NativeGpu_MarkUiHudRange(hudPrimStart_, (uintptr_t)gGT->backBuffer->primMem.cursor, (group));   \
 		}                                                                                                   \
@@ -93,7 +93,9 @@ void UI_RenderFrame_Racing()
 	struct GameTracker *gGT;
 	gGT = sdata->gGT;
 
-	int numPlyr = gGT->numPlyrCurrGame;
+	// views on screen: the layout. numHumans is what the rules count.
+	int numPlyr = OwnView_Num();
+	int numHumans = gGT->numPlyrCurrGame;
 	int gameMode1 = gGT->gameMode1;
 
 	// Get pointer to array of HUD structs
@@ -135,7 +137,7 @@ void UI_RenderFrame_Racing()
 		if ((gGT->hudFlags & HUD_FLAG_RENDER_LESS) == 0)
 		{
 			// If you press Triangle (ignored while the MAP tab shows the map below)
-			if (((sdata->gGamepads->gamepad[0].buttonsTapped & 0x40000) != 0) && !mapTabShown)
+			if (((sdata->gGamepads->gamepad[OwnView_Index()].buttonsTapped & 0x40000) != 0) && !mapTabShown)
 			{
 				// if & 8, remove bit 8,
 				// if !& 8, add bit 8,
@@ -190,6 +192,8 @@ void UI_RenderFrame_Racing()
 		{
 			// pointer to player structure
 			playerStruct = (struct Driver *)playerThread->object;
+			OwnView_HudBegin(playerStruct->driverID);
+
 			// if player has not driven backwards very far,
 			if ((playerStruct->distanceDrivenBackwards < 0x1f5)
 
@@ -513,7 +517,7 @@ void UI_RenderFrame_Racing()
 			{
 				if (((playerStruct->actionsFlagSet & ACTION_RACE_FINISHED) == 0) || ((
 				                                                                        // if numPlyrCurrGame is 2
-				                                                                        numPlyr == '\x02' &&
+				                                                                        ((numPlyr == '\x02') || OwnView_Active()) &&
 
 				                                                                        // AND
 
@@ -621,15 +625,23 @@ void UI_RenderFrame_Racing()
 				}
 
 #if defined(CTR_NATIVE) && CTR_NATIVE_GTE_CAPTURE
-				NativeGpu_MarkHudShineRange(shinePrimStart, (uintptr_t)gGT->backBuffer->primMem.cursor);
+				if (!g_ownViewHudHidden)
+				{
+					NativeGpu_MarkHudShineRange(shinePrimStart, (uintptr_t)gGT->backBuffer->primMem.cursor);
+				}
 #endif
 			}
 
 			// go to next player
 			// thread = thread->sibling
 			playerThread = playerThread->siblingThread;
+			OwnView_HudEnd();
 
-			hudStructPtr += UI_HUD_SLOT_COUNT;
+			// one view: every player has the 1P layout
+			if (!OwnView_Active())
+			{
+				hudStructPtr += UI_HUD_SLOT_COUNT;
+			}
 
 		} while (playerThread != 0);
 	}
@@ -648,9 +660,13 @@ void UI_RenderFrame_Racing()
 
 	if (numPlyr == 1)
 	{
-		playerStruct = gGT->drivers[0];
+		playerStruct = gGT->drivers[OwnView_Index()];
 
-		HUD_GROUP(HUD_GROUP_CLOCK, UI_DrawRaceClock(0x14, 8, UI_RACE_CLOCK_SHOW_CURRENT_TIME, playerStruct));
+		// a battle has its own clock, and only when it has a time limit
+		if (!OwnView_Active() || ((gameMode1 & BATTLE_MODE) == 0))
+		{
+			HUD_GROUP(HUD_GROUP_CLOCK, UI_DrawRaceClock(0x14, 8, UI_RACE_CLOCK_SHOW_CURRENT_TIME, playerStruct));
+		}
 
 		turboThread = 0;
 		turboThreadObject = 0;
@@ -824,7 +840,7 @@ void UI_RenderFrame_Racing()
 	}
 
 	// if numPlyrCurrGame is not 1 (multiplayer)
-	else
+	if (numHumans != 1)
 	{
 		// if you have a time limit (battle)
 		if ((gameMode1 & TIME_LIMIT) != 0)
@@ -915,13 +931,14 @@ void UI_RenderFrame_Racing()
 	i = 0;
 
 	// if numPlyrCurrGame is not 0
-	if (numPlyr != '\0')
+	if (numHumans != '\0')
 	{
 		// for(int i = 0; i < numPlyrCurrGame; i++)
 		do
 		{
 			playerStruct = gGT->drivers[i];
 			pb = &gGT->pushBuffer[playerStruct->driverID];
+			OwnView_HudBegin(i);
 
 			if ((((playerStruct->actionsFlagSet & ACTION_RACE_FINISHED) != 0) && ((gameMode1 & (ARCADE_MODE | TIME_TRIAL)) == 0)) &&
 			    ((
@@ -937,7 +954,7 @@ void UI_RenderFrame_Racing()
 				    // 0 = 1st place, 1 = 2nd place, 2 = 3rd place, etc
 
 				    // Basically, out of all human players, if you did not come in last
-				    ((int)playerStruct->driverRank < (int)numPlyr - 1) &&
+				    ((int)playerStruct->driverRank < numHumans - 1) &&
 
 				    // If you're not in Battle Mode
 				    // (winner of battle wont use this function)
@@ -976,11 +993,13 @@ void UI_RenderFrame_Racing()
 				bVar3 = true;
 			}
 
+			OwnView_HudEnd();
+
 			// increment the iteration counter
 			i++;
 
 			// for(int i = 0; i < numPlyrCurrGame; i++)
-		} while (i < (int)numPlyr);
+		} while (i < numHumans);
 	}
 	if ((
 	        // If game is not paused

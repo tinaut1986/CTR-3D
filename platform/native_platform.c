@@ -1088,6 +1088,12 @@ internal void Native_WaitUntilVBlankTargetBody(void)
 	}
 #endif
 
+	if (g_nativeTurbo)
+	{
+		s_nextVBlankCounter = SDL_GetPerformanceCounter();
+		return;
+	}
+
 	NativePerf_BeginScope(NATIVE_PERF_BUCKET_VSYNC_WAIT);
 	while (1)
 	{

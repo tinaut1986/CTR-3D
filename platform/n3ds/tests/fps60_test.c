@@ -21,6 +21,7 @@ static int s_lastVbl = 2;
 int LOAD_IsOpen_Podiums(void) { return 0; }
 int Platform_LastFrameVBlanks(void) { return s_lastVbl; }
 static int s_vblankCount;
+int g_lockstep = 0;
 
 /* framepace.c's outside world */
 int g_dbg_stereo = 1;
@@ -192,6 +193,14 @@ static void test_switch_back(void)
 	g_fps60Allowed = 1;
 	game_frame(1);
 	CHECK(g_fps60 == 0, "60 while paused");
+	s_gt.gameMode1 = 0;
+	game_frame(1);
+	CHECK(g_fps60Allowed == 1, "60 allowed again");
+	g_lockstep = 1; /* consoles in step: neither the logic nor the pacer goes to 60 */
+	game_frame(1);
+	CHECK((g_fps60 == 0) && (g_fps60Allowed == 0), "60 in lockstep");
+	g_lockstep = 0;
+	game_frame(1);
 	printf("ok   60 -> 30 -> 60: 30 Hz world clock continuous; menus/pause stay 30\n");
 }
 

@@ -73,7 +73,8 @@ void RB_Spider_DrawWebs(struct Thread *t, struct PushBuffer *pb)
 	}
 
 	// loop through all players
-	for (i = 0; i < numPlyr; i++)
+	pb += OwnView_First(numPlyr);
+	for (i = OwnView_First(numPlyr); i < OwnView_End(numPlyr); i++)
 	{
 		m = &pb->matrix_ViewProj;
 

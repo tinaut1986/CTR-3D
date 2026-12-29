@@ -150,7 +150,7 @@ endif()
 # main.c is a unity build: it #includes every other .c directly. The 3DS backend
 # is the one exception -- it must be its own translation unit so libctru's
 # headers never meet the decomp's (see platform/n3ds/n3ds_backend.h).
-set(CTR_NATIVE_SOURCES main.c)
+set(CTR_NATIVE_SOURCES main.c platform/native_netsock.c)
 if(NINTENDO_3DS)
     list(APPEND CTR_NATIVE_SOURCES platform/n3ds/n3ds_backend.c)
     list(APPEND CTR_NATIVE_SOURCES platform/n3ds/n3ds_audio_thread.c)
@@ -176,7 +176,7 @@ if(NINTENDO_3DS)
     # default short enums. Nothing enum-typed crosses n3ds_backend.h -- it
     # exposes only plain scalars -- so this file can match libctru's ABI while
     # the game TU keeps the 4-byte enums its struct layouts require.
-    set_source_files_properties(platform/n3ds/n3ds_backend.c platform/n3ds/n3ds_audio_thread.c platform/n3ds/n3ds_render_thread.c platform/n3ds/n3ds_beat.c platform/n3ds/n3ds_iothread.c platform/n3ds/n3ds_ftp.c platform/n3ds/n3ds_heap.c platform/n3ds/n3ds_bottomui.c platform/n3ds/n3ds_ciainstall.c platform/n3ds/n3ds_debuglink.c platform/n3ds/n3ds_dspfirm.c platform/n3ds/n3ds_palvoice.c platform/n3ds/dsp_firm.c
+    set_source_files_properties(platform/native_netsock.c platform/n3ds/n3ds_backend.c platform/n3ds/n3ds_audio_thread.c platform/n3ds/n3ds_render_thread.c platform/n3ds/n3ds_beat.c platform/n3ds/n3ds_iothread.c platform/n3ds/n3ds_ftp.c platform/n3ds/n3ds_heap.c platform/n3ds/n3ds_bottomui.c platform/n3ds/n3ds_ciainstall.c platform/n3ds/n3ds_debuglink.c platform/n3ds/n3ds_dspfirm.c platform/n3ds/n3ds_palvoice.c platform/n3ds/dsp_firm.c
         platform/n3ds/update/updater.c platform/n3ds/update/update_manifest.c
         PROPERTIES COMPILE_OPTIONS "-fshort-enums")
     # The updater files link libcurl, mbedTLS and jansson, all built with the ARM EABI
@@ -706,5 +706,6 @@ else()
     target_link_options(ctr_native PRIVATE -static-libgcc)
     if(WIN32)
         target_link_options(ctr_native PRIVATE -static)
+        target_link_libraries(ctr_native ws2_32)
     endif()
 endif()

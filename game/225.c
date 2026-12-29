@@ -241,6 +241,23 @@ void VB_EndEvent_DrawMenu(void)
 		DecalFont_DrawLine(text, pos.x + VB_STANDINGS_RANK_X_OFFSET, rankTextY + VB_STANDINGS_RANK_Y_OFFSET, FONT_BIG, (JUSTIFY_CENTER | ORANGE));
 	}
 
+	// One player per console: every console shows the winner, in the window the
+	// split screen would leave (half of the full screen each way).
+	if (OwnView_Active())
+	{
+		for (s32 player = 0; player < numPlayers; player++)
+		{
+			struct PushBuffer *view = &gGT->pushBuffer[player];
+
+			if (view->rect.w > VB_WINNER_2P_MIN_WIDE_RECT)
+			{
+				view->rect.w >>= 1;
+				view->rect.h >>= 1;
+				view->distanceToScreen_CURR = VB_WINNER_DISTANCE_TO_SCREEN;
+			}
+		}
+	}
+
 	b32 winnerViewportFound = false;
 	for (s32 player = 0; player < numPlayers; player++)
 	{
@@ -258,6 +275,7 @@ void VB_EndEvent_DrawMenu(void)
 		if (isWinnerViewport)
 		{
 			winnerViewportFound = true;
+			OwnView_Show(player);
 
 			if ((numPlayers == 2) && (view->rect.w > VB_WINNER_2P_MIN_WIDE_RECT))
 			{

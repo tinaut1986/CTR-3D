@@ -98,7 +98,8 @@ void Fps60_BeginFrame(struct GameTracker *gGT)
 	// frame's logic is half a retail tick. Predicting from the last frame
 	// keeps the sum right: a frame that runs long is paid back by the next
 	// one ticking a full retail frame (see Platform_LastFrameVBlanks).
-	if (g_fps60Allowed && Fps60_ContextAllowed(gGT) && (Platform_LastFrameVBlanks() == 1))
+	// Lockstep: every console must tick alike, whatever its own speed.
+	if (g_fps60Allowed && !g_lockstep && Fps60_ContextAllowed(gGT) && (Platform_LastFrameVBlanks() == 1))
 	{
 		g_fps60 = 1;
 	}
@@ -272,5 +273,6 @@ void Fps60_Leave30(void)
 
 void Fps60_BeforeSubmit(struct GameTracker *gGT)
 {
-	g_fps60Allowed = Fps60_ContextAllowed(gGT);
+	// Also off in lockstep: a race paced at 60 with 30 Hz logic runs at double speed.
+	g_fps60Allowed = !g_lockstep && Fps60_ContextAllowed(gGT);
 }

@@ -508,12 +508,14 @@ void UI_VsQuipDrawAll(void)
 
 		// get current player's pushBuffer
 		RECT *r = &gGT->pushBuffer[playerIndex].rect;
+		OwnView_HudBegin(playerIndex);
 
 		// Draw the string with a box around it
 		RECTMENU_DrawQuip(print,
 		                  (r->x + (r->w >> 1)), // 50% width
 		                  (r->y + (r->h >> 3)), // 12% height
 		                  0, 3, 0xffff8000, 4);
+		OwnView_HudEnd();
 	}
 }
 
@@ -559,6 +561,8 @@ void UI_VsWaitForPressX(void)
 		struct Driver *driver = gGT->drivers[playerIndex];
 		RECT *viewport = &gGT->pushBuffer[playerIndex].rect;
 		int buttonsTapped = sdata->gGamepads->gamepad[playerIndex].buttonsTapped;
+
+		OwnView_HudBegin(playerIndex);
 
 		// If Player has not pressed X to continue
 		// Draw comment, and battle stats
@@ -607,6 +611,13 @@ void UI_VsWaitForPressX(void)
 					battleStatsPos = sdata->Battle_EndOfRace.textPos2P;
 				}
 
+				// one view: the split-screen block, centred
+				s32 statsX = viewport->x;
+				if (OwnView_Active() && (numPlayers > 2))
+				{
+					statsX += (viewport->w - 0x100) >> 1;
+				}
+
 				for (s32 statPlayerIndex = 0; statPlayerIndex < numPlayers; statPlayerIndex++)
 				{
 					// YOU HIT THEM
@@ -641,7 +652,7 @@ void UI_VsWaitForPressX(void)
 					DecalFont_DrawLine(statText,
 
 					                   // midpoint between Start X and Size X
-					                   (viewport->x + battleStatsPos[statPlayerIndex].x),
+					                   (statsX + battleStatsPos[statPlayerIndex].x),
 
 					                   // midpoint between Start Y and Size Y
 					                   (viewport->y + battleStatsPos[statPlayerIndex].y),
@@ -656,9 +667,13 @@ void UI_VsWaitForPressX(void)
 		{
 			// Stop drawing comment + battle stats
 
-			memset(&clearColor, 0, sizeof(clearColor));
-			clearRect = *viewport;
-			CTR_Box_DrawClearBox(&clearRect, &clearColor, 0, gGT->backBuffer->otMem.uiOT);
+			// One view: keep the race on screen while the others get ready.
+			if (!OwnView_Active())
+			{
+				memset(&clearColor, 0, sizeof(clearColor));
+				clearRect = *viewport;
+				CTR_Box_DrawClearBox(&clearRect, &clearColor, 0, gGT->backBuffer->otMem.uiOT);
+			}
 
 			// Allow Go-Back option to YouHit/HitYou
 			if ((buttonsTapped & BTN_SQUARE_two) != 0)
@@ -670,6 +685,8 @@ void UI_VsWaitForPressX(void)
 			// increment counter of players ready to continue
 			readyCount++;
 		}
+
+		OwnView_HudEnd();
 	}
 
 	// If all players press X to continue

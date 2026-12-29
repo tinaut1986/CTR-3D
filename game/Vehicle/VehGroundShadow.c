@@ -396,7 +396,7 @@ void VehGroundShadow_Main(void)
 	}
 	scratch->sentinelDriver = NULL;
 
-	for (int playerIndex = numPlayers - 1; playerIndex >= 0; playerIndex--)
+	for (int playerIndex = OwnView_End(numPlayers) - 1; playerIndex >= OwnView_First(numPlayers); playerIndex--)
 	{
 		struct PushBuffer *pb = &gGT->pushBuffer[playerIndex];
 		s32 camX = pb->matrix_Camera.t[0];

@@ -60,7 +60,7 @@ struct Instance *UI_INSTANCE_BirthWithThread(int modelID, int tickFunc, int hudS
 		return NULL;
 	}
 
-	hudStruct = data.hudStructPtr[gGT->numPlyrCurrGame - 1];
+	hudStruct = data.hudStructPtr[OwnView_Num() - 1];
 	driverThread = gGT->threadBuckets[PLAYER].thread;
 
 	while (driverThread != 0)
@@ -229,7 +229,11 @@ struct Instance *UI_INSTANCE_BirthWithThread(int modelID, int tickFunc, int hudS
 		// next thread
 		driverThread = driverThread->siblingThread;
 
-		hudStruct += UI_HUD_SLOT_COUNT;
+		// one view: every player has the 1P layout
+		if (!OwnView_Active())
+		{
+			hudStruct += UI_HUD_SLOT_COUNT;
+		}
 	}
 
 	return inst;
@@ -378,7 +382,7 @@ void UI_INSTANCE_InitAll(void)
 
 	// used for multiplayer wumpa
 	sdata->ptrPushBufferUI = (int)NULL;
-	if (gGT->numPlyrCurrGame >= 2)
+	if (OwnView_Num() >= 2)
 	{
 		sdata->ptrPushBufferUI = (int)&sdata->pushBuffer_DecalMP;
 	}
@@ -392,7 +396,7 @@ void UI_INSTANCE_InitAll(void)
 	sdata->ptrFruitDisp = (int)UI_INSTANCE_BirthWithThread(STATIC_FRUITDISP, (int)UI_ThTick_CountPickup, UI_HUD_SLOT_FRUIT_MODEL, 1, sdata->ptrPushBufferUI,
 	                                                       (int)rdata.s_fruitdisp);
 
-	if ((gGT->numPlyrCurrGame < 3) &&
+	if ((OwnView_Num() < 3) &&
 
 	    // If you're not in Battle Mode
 	    ((gameMode1 & BATTLE_MODE) == 0))

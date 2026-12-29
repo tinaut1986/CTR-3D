@@ -164,6 +164,8 @@ u32 main(void)
 				}
 			}
 
+			Lockstep_RaceStart(gGT);
+			OwnView_Show(-1);
 			DropRain_Reset(gGT);
 			GAMEPROG_GetPtrHighScoreTrack();
 			MainInit_FinalizeInit(gGT);
@@ -395,6 +397,10 @@ u32 main(void)
 					return 0;
 				}
 				NativeSaveState_BeginFrame();
+				if (NativeMpTest_BeginFrame() != 0)
+				{
+					return 0;
+				}
 				gGT = sdata->gGT;
 				gGS = sdata->gGamepads;
 			}
@@ -403,6 +409,10 @@ u32 main(void)
 
 				NativePerf_BeginFrame(&perfFrameInfo);
 			}
+#endif
+#ifdef CTR_NATIVE
+			// Several consoles: the pads of all of them for this frame.
+			NetPlay_BeginFrame();
 #endif
 			GAMEPAD_ProcessAnyoneVars(gGS);
 

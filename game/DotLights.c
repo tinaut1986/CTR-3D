@@ -70,16 +70,16 @@ void DotLights_Video(struct GameTracker *gGT, s32 red1, s32 red2, s32 red3, s32 
 	iconState[2] = red3;
 	iconState[DOT_LIGHT_GREEN_INDEX] = green;
 
-	for (s32 playerIndex = 0; playerIndex < gGT->numPlyrCurrGame; playerIndex++)
+	for (s32 playerIndex = OwnView_First(gGT->numPlyrCurrGame); playerIndex < OwnView_End(gGT->numPlyrCurrGame); playerIndex++)
 	{
 		struct PushBuffer *pb = &gGT->pushBuffer[playerIndex];
 
 		s32 scale = DOT_LIGHT_SCALE_3P4P;
-		if (gGT->numPlyrCurrGame == 1)
+		if (OwnView_Num() == 1)
 		{
 			scale = DOT_LIGHT_SCALE_1P;
 		}
-		else if (gGT->numPlyrCurrGame == 2)
+		else if (OwnView_Num() == 2)
 		{
 			scale = DOT_LIGHT_SCALE_2P;
 		}
