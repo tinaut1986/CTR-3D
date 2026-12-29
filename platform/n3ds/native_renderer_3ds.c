@@ -821,6 +821,8 @@ global_variable u32 s_emptyPassTris;
 #if CTR_NATIVE_DIRECT_EMIT
 /* native_direct_emit.c, later in this TU: the bottom HUD's direct path. */
 internal void NativeHudDirect_NextFrame(void);
+/* And the 3D view's effects: the held exhaust smoke. */
+internal void NativeFxDirect_DrawSmoke(void);
 global_variable u32 s_hudDirectNodes;
 global_variable u32 s_hudPacketNodes;
 global_variable u8 s_hudPacketCode; /* the last prim that latched a list to packets */
@@ -5911,6 +5913,9 @@ void NativeRenderer_EndScene(void)
 	 */
 	{
 		extern void NativeGpu_DrawDeferredSmoke(void);
+#if CTR_NATIVE_DIRECT_EMIT
+		NativeFxDirect_DrawSmoke();
+#endif
 		NativeGpu_DrawDeferredSmoke();
 		s_mergeDepthWriteState = -1;
 		N3DS_MergeFlush();

@@ -7185,6 +7185,13 @@ unsigned int N3DS_ReadButtons(void)
 					g_dbg_hudDirect = (word[9] == ' ') ? (atoi(&word[10]) != 0) : !g_dbg_hudDirect;
 					N3DS_DebugLog(g_dbg_hudDirect ? "[CTR-3DS] huddirect: ON (bottom HUD and map straight to their vertex lists)" : "[CTR-3DS] huddirect: OFF");
 				}
+				else if (strncmp(word, "fxdirect", 8) == 0)
+				{
+					extern int g_dbg_fxDirect;
+
+					g_dbg_fxDirect = (word[8] == ' ') ? (atoi(&word[9]) != 0) : !g_dbg_fxDirect;
+					N3DS_DebugLog(g_dbg_fxDirect ? "[CTR-3DS] fxdirect: ON (the 3D view's effects straight to their vertex lists)" : "[CTR-3DS] fxdirect: OFF");
+				}
 				else if (strncmp(word, "skippass", 8) == 0)
 				{
 					extern int g_dbg_skipEmptyPass;
