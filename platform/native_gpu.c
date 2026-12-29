@@ -4899,8 +4899,57 @@ internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 	split->numVerts = 0;
 }
 
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+/* What the texels of a split's faces are: NATIVE_TEXELS_* bits. */
+internal int NativeGpu_SplitTexels(const GPUDrawSplit *split)
+{
+	const int all = NATIVE_TEXELS_CLEAR | NATIVE_TEXELS_STP | NATIVE_TEXELS_PLAIN;
+	const GrVertex *v = &s_gpu.vertexBuffer[split->startVertex];
+	int kinds = 0, i;
+
+	if (split->textureId != NativeRenderer_GetVRAMTexture())
+	{
+		return all;
+	}
+	for (i = 0; (i + 2 < split->numVerts) && (kinds != all); i += 3, v += 3)
+	{
+		int u0 = v[0].u, u1 = v[0].u, v0 = v[0].v, v1 = v[0].v, k;
+
+		for (k = 1; k < 3; k++)
+		{
+			u0 = (v[k].u < u0) ? v[k].u : u0;
+			u1 = (v[k].u > u1) ? v[k].u : u1;
+			v0 = (v[k].v < v0) ? v[k].v : v0;
+			v1 = (v[k].v > v1) ? v[k].v : v1;
+		}
+		kinds |= NativeRenderer_TexelKindsNow(v[0].page, v[0].clut, u0, v0, u1, v1);
+	}
+	return kinds;
+}
+#endif
+
+/* The split's texture and all that goes with its shader. */
+internal void NativeGpu_SetSplitTexture(const GPUDrawSplit *split, int kind)
+{
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	NativeRenderer_SetShaderKind(kind);
+#endif
+	NativeRenderer_SetTexture(split->textureId, split->texFormat);
+
+	if (split->texFormat == TF_32_BIT_RGBA)
+	{
+		NativeRenderer_SetOverrideTextureSize(split->drawenv.tw.w, split->drawenv.tw.h);
+	}
+
+	NativeRenderer_SetPSXDrawMaskSet(split->psxDrawMaskSet);
+	NativeRenderer_SetPSXTextureOutputSTP(split->psxTextureOutputSTP);
+	NativeRenderer_SetOffscreenState(&split->drawenv.clip, &split->dispenv, !split->drawenv.dfe);
+}
+
 void DrawSplit(const GPUDrawSplit *split)
 {
+	int texels = NATIVE_TEXELS_CLEAR | NATIVE_TEXELS_STP | NATIVE_TEXELS_PLAIN;
+	int blendKind = NATIVE_SHADER_ANY;
 #ifdef CTR_NATIVE_OTWALK_PROFILE
 	OTProf_CountDraw();
 #endif
@@ -4926,18 +4975,21 @@ void DrawSplit(const GPUDrawSplit *split)
 
 	NativeRenderer_SetStencilMode(split->drawPrimMode); // draw with mask 0x16
 
-	NativeRenderer_SetTexture(split->textureId, split->texFormat);
-
-	if (split->texFormat == TF_32_BIT_RGBA)
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	/* Not into the VRAM: a texture made there needs its mask bits, and the blending shader leaves those under it. */
+	if (drawOnScreen)
 	{
-		NativeRenderer_SetOverrideTextureSize(split->drawenv.tw.w, split->drawenv.tw.h);
+		blendKind = NATIVE_SHADER_BLEND;
+		if (split->psxTexturedSemiTrans || (split->blendMode == BM_NONE))
+		{
+			texels = NativeGpu_SplitTexels(split);
+		}
 	}
-
-	NativeRenderer_SetPSXDrawMaskSet(split->psxDrawMaskSet);
-	NativeRenderer_SetPSXTextureOutputSTP(split->psxTextureOutputSTP);
+#else
+	NativeGpu_SetSplitTexture(split, blendKind);
+#endif
 
 	NativeRenderer_SetupClipMode(&split->drawenv.clip, &split->dispenv, drawOnScreen);
-	NativeRenderer_SetOffscreenState(&split->drawenv.clip, &split->dispenv, !drawOnScreen);
 
 #if defined(CTR_INTERNAL) && !defined(__3DS__)
 	if (!drawOnScreen)
@@ -4961,15 +5013,21 @@ void DrawSplit(const GPUDrawSplit *split)
 		// PS1 textured ABE only blends texels whose sampled 16-bit color has STP
 		// set; non-STP texels remain opaque. Native split state is per draw,
 		// so draw this primitive-sized split twice with shader-side STP masks.
-		if (g_dbg_stPass1)
+		if (g_dbg_stPass1 && (texels & NATIVE_TEXELS_PLAIN))
 		{
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+			NativeGpu_SetSplitTexture(split, (texels == NATIVE_TEXELS_PLAIN) ? NATIVE_SHADER_SOLID : NATIVE_SHADER_ANY);
+#endif
 			NativeRenderer_SetBlendMode(BM_NONE);
 			NativeRenderer_SetPSXTextureSemiTransPass(1);
 			NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);
 		}
 
-		if (g_dbg_stPass2)
+		if (g_dbg_stPass2 && (texels & NATIVE_TEXELS_STP))
 		{
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+			NativeGpu_SetSplitTexture(split, blendKind);
+#endif
 			NativeRenderer_SetBlendMode(split->blendMode);
 			NativeRenderer_SetPSXTextureSemiTransPass(2);
 			NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);
@@ -4979,6 +5037,9 @@ void DrawSplit(const GPUDrawSplit *split)
 	}
 	else
 	{
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+		NativeGpu_SetSplitTexture(split, (split->blendMode != BM_NONE) ? blendKind : ((texels & NATIVE_TEXELS_CLEAR) ? NATIVE_SHADER_ANY : NATIVE_SHADER_SOLID));
+#endif
 		NativeRenderer_SetBlendMode(split->blendMode);
 		NativeRenderer_SetPSXTextureSemiTransPass(0);
 		NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);

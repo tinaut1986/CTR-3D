@@ -21,6 +21,13 @@ void NativeRenderer_NeedFrameCopies(int x, int y, int w, int h);
 #define NATIVE_TEXELS_STP   2 // what a see-through face blends
 #define NATIVE_TEXELS_PLAIN 4
 int NativeRenderer_TexelKinds(int tpage, int clut, int u0, int v0, int u1, int v1);
+int NativeRenderer_TexelKindsNow(int tpage, int clut, int u0, int v0, int u1, int v1);
+
+// `discard` alone is two thirds of a frame on the Vita's GPU: only the first kind has it.
+#define NATIVE_SHADER_ANY   0
+#define NATIVE_SHADER_SOLID 1 // no texel of the picture is left out
+#define NATIVE_SHADER_BLEND 2 // for a blend mode other than BM_NONE
+void NativeRenderer_SetShaderKind(int kind);
 void NativeRenderer_PresentVRAMDisplay(void);
 void NativeRenderer_PresentVRAMRect(int x, int y, int w, int h);
 void NativeRenderer_SaveVRAM(const char *outputFileName, int x, int y, int width, int height, int readFromFramebuffer);

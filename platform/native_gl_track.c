@@ -12,8 +12,8 @@
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 
 /*
- * format (4, 8, 16 bit) * 4 + PS1 blend mode (3 = opaque), 12 = untextured. The first ones have no texel to leave out:
- * every one shows or, with a blend mode, every one blends. From GLTRACK_MIXED on, the same for the textures that do;
+ * format (4, 8, 16 bit) * 4 + PS1 blend mode (3 = opaque), 12 = untextured. The first ones take one pass and no discard:
+ * every texel shows or, with a blend mode, none is opaque. From GLTRACK_MIXED on, the same for the textures that do;
  * their shader discards, and the Vita's GPU then has to paint what is behind them too.
  */
 #define GLTRACK_UNTEXTURED 12
@@ -105,7 +105,8 @@ internal int GlTrack_Key(const u16 *tri)
 	{
 		blend = TRACK_ABR_OPAQUE; /* no texel of it blends */
 	}
-	if ((kinds & NATIVE_TEXELS_CLEAR) || ((blend != TRACK_ABR_OPAQUE) && (kinds & NATIVE_TEXELS_PLAIN)))
+	/* The blending shader leaves the clear ones out without discarding. */
+	if (kinds & ((blend != TRACK_ABR_OPAQUE) ? NATIVE_TEXELS_PLAIN : NATIVE_TEXELS_CLEAR))
 	{
 		return GLTRACK_MIXED + format + blend;
 	}
@@ -382,7 +383,8 @@ internal void GlTrack_Draw(int key, int pass)
 	{
 		return;
 	}
-	NativeRenderer_UseTrackShaders((key < GLTRACK_UNTEXTURED) ? 2 : 1);
+	NativeRenderer_UseTrackShaders(1);
+	NativeRenderer_SetShaderKind((pass == 2) ? NATIVE_SHADER_BLEND : ((key <= GLTRACK_UNTEXTURED) ? NATIVE_SHADER_SOLID : NATIVE_SHADER_ANY));
 	NativeRenderer_SetTexture((key == GLTRACK_UNTEXTURED) ? NativeRenderer_GetWhiteTexture() : NativeRenderer_GetVRAMTexture(), format);
 	NativeRenderer_SetTrackCamera(s_glTrack.qx, s_glTrack.qy, s_glTrack.qw, s_glTrack.h, GLTRACK_TIE, 0, 0.0f, s_noFade);
 	NativeRenderer_SetPSXDrawMaskSet(0);

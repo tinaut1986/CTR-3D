@@ -137,6 +137,8 @@ global_variable int s_vramNeedsUpdate = 1;
 global_variable u16 s_vramDirty[VRAM_TEXTURE_COUNT][VRAM_CELL_ROWS];
 global_variable u32 s_vramTextureUsed[VRAM_TEXTURE_COUNT]; // last swap it could be drawn with
 global_variable u32 s_swapCount;
+global_variable u32 s_vramVersion = 1;                                           // one more with every change
+global_variable u32 s_vramCellVersion[VRAM_CELL_ROWS][VRAM_WIDTH / VRAM_CELL_W]; // that of a cell's last one
 
 internal void NativeRenderer_MarkVRAM(int x, int y, int w, int h)
 {
@@ -151,8 +153,13 @@ internal void NativeRenderer_MarkVRAM(int x, int y, int w, int h)
 		return;
 	}
 	columns = (2u << ((right - 1) / VRAM_CELL_W)) - (1u << (x / VRAM_CELL_W));
+	s_vramVersion++;
 	for (int row = y / VRAM_CELL_H; row <= ((bottom - 1) / VRAM_CELL_H); row++)
 	{
+		for (int column = x / VRAM_CELL_W; column <= ((right - 1) / VRAM_CELL_W); column++)
+		{
+			s_vramCellVersion[row][column] = s_vramVersion;
+		}
 		for (int i = 0; i < VRAM_TEXTURE_COUNT; i++)
 		{
 			s_vramDirty[i][row] |= (u16)columns;
@@ -532,6 +539,7 @@ typedef struct
 	GLint psxSemiTransPassLoc;
 	GLint psxDrawMaskSetLoc;
 	GLint psxTextureOutputStpLoc;
+	GLint psxBlendLoc;
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 	GLint cameraLoc[5];
 #endif
@@ -549,13 +557,10 @@ internal void NativeRenderer_Ortho2D(float left, float right, float bottom, floa
 internal void NativeRenderer_SetShader(const ShaderID shader);
 internal void NativeRenderer_CopyRGBAFramebufferToVRAM(u32 *src, int x, int y, int w, int h, int update_vram, int flip_y);
 
-global_variable GTEShader s_gteShaders[4]; // by TexFormat
-global_variable const GTEShader *s_gteShaderSet = s_gteShaders;
-#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
-global_variable GTEShader s_gteTrackShaders[4];
-// The same for textures with nothing to leave out: `discard` alone is two thirds of a frame on the Vita's GPU.
-global_variable GTEShader s_gteTrackSolidShaders[4];
-#endif
+// By vertices (packets, resident), NATIVE_SHADER_* and TexFormat.
+global_variable GTEShader s_gteShaders[2][3][4];
+global_variable const GTEShader *s_gteShaderSet = s_gteShaders[0][0];
+global_variable int s_shaderTrack, s_shaderKind;
 
 GLint u_projectionLoc;
 GLint u_bilinearFilterLoc;
@@ -563,6 +568,7 @@ GLint u_texelSizeLoc;
 GLint u_psxSemiTransPassLoc;
 GLint u_psxDrawMaskSetLoc;
 GLint u_psxTextureOutputStpLoc;
+global_variable GLint s_psxBlendLoc;
 
 // No integers: the Vita's compiler makes "precision lowp int" a fraction, and 1 / 2 is not 0.
 #define GPU_SAMPLE_TEXTURE_4BIT_FUNC                                             \
@@ -1069,6 +1075,7 @@ internal void NativeRenderer_CompilePSXShader(GTEShader *sh, const char *source,
 	sh->psxSemiTransPassLoc = glGetUniformLocation(sh->shader, "psxSemiTransPass");
 	sh->psxDrawMaskSetLoc = glGetUniformLocation(sh->shader, "psxDrawMaskSet");
 	sh->psxTextureOutputStpLoc = glGetUniformLocation(sh->shader, "psxTextureOutputStp");
+	sh->psxBlendLoc = glGetUniformLocation(sh->shader, "psxBlend");
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 	sh->cameraLoc[0] = glGetUniformLocation(sh->shader, "cameraX");
 	sh->cameraLoc[1] = glGetUniformLocation(sh->shader, "cameraY");
@@ -1097,6 +1104,29 @@ internal char *NativeRenderer_WithoutDiscard(const char *source)
 	}
 	return copy;
 }
+
+// A copy for blending: what the other leaves out adds nothing here, and the blend mode's factors are in it.
+internal char *NativeRenderer_ForBlending(const char *source)
+{
+	static const char head[] = "	uniform vec2 psxBlend;\n	float kept = 1.0;\n";
+	static const char tail[] = "		" FRAG_OUT " = vec4(clamp(" FRAG_OUT ".rgb, 0.0, 1.0) * (psxBlend.x * kept), psxBlend.y * kept);\n	}\n";
+	const size_t size = strlen(source) + sizeof(head) + sizeof(tail);
+	char *copy = malloc(size);
+	char *at;
+
+	if (copy == NULL)
+	{
+		return NULL;
+	}
+	strcpy(copy, head);
+	strcat(copy, source);
+	while ((at = strstr(copy, "discard; }")) != NULL)
+	{
+		memcpy(at, "kept=0.;", 8);
+	}
+	strcpy(strrchr(copy, '}'), tail);
+	return copy;
+}
 #endif
 
 internal void NativeRenderer_InitialisePSXShaders(void)
@@ -1109,18 +1139,26 @@ internal void NativeRenderer_InitialisePSXShaders(void)
 	sources[TF_32_BIT_RGBA] = gte_shader_32_rgba;
 	for (int i = 0; i < 4; i++)
 	{
-		NativeRenderer_CompilePSXShader(&s_gteShaders[i], sources[i], GTE_VERTEX_SHADER);
+		NativeRenderer_CompilePSXShader(&s_gteShaders[0][0][i], sources[i], GTE_VERTEX_SHADER);
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
-		NativeRenderer_CompilePSXShader(&s_gteTrackShaders[i], sources[i], GTE_TRACK_VERTEX_SHADER);
+		NativeRenderer_CompilePSXShader(&s_gteShaders[1][0][i], sources[i], GTE_TRACK_VERTEX_SHADER);
 #endif
 	}
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 	for (int i = 0; i < 4; i++)
 	{
 		char *solid = NativeRenderer_WithoutDiscard(sources[i]);
+		char *blend = NativeRenderer_ForBlending(sources[i]);
 
-		NativeRenderer_CompilePSXShader(&s_gteTrackSolidShaders[i], (solid != NULL) ? solid : sources[i], GTE_TRACK_VERTEX_SHADER);
+		for (int track = 0; track < 2; track++)
+		{
+			const char *vertexShader = track ? GTE_TRACK_VERTEX_SHADER : GTE_VERTEX_SHADER;
+
+			NativeRenderer_CompilePSXShader(&s_gteShaders[track][NATIVE_SHADER_SOLID][i], (solid != NULL) ? solid : sources[i], vertexShader);
+			NativeRenderer_CompilePSXShader(&s_gteShaders[track][NATIVE_SHADER_BLEND][i], (blend != NULL) ? blend : sources[i], vertexShader);
+		}
 		free(solid);
+		free(blend);
 	}
 #endif
 }
@@ -1415,6 +1453,7 @@ void NativeRenderer_SetTexture(TextureID texture, TexFormat texFormat)
 	u_psxSemiTransPassLoc = sh->psxSemiTransPassLoc;
 	u_psxDrawMaskSetLoc = sh->psxDrawMaskSetLoc;
 	u_psxTextureOutputStpLoc = sh->psxTextureOutputStpLoc;
+	s_psxBlendLoc = sh->psxBlendLoc;
 
 	if (g_dbg_texturelessMode)
 	{
@@ -2606,7 +2645,79 @@ void NativeRenderer_BeginResidentDepth(void)
 
 void NativeRenderer_UseTrackShaders(int on)
 {
-	s_gteShaderSet = !on ? s_gteShaders : (((on == 2) && !g_cfg_bilinearFiltering) ? s_gteTrackSolidShaders : s_gteTrackShaders);
+	s_shaderTrack = on;
+	NativeRenderer_SetShaderKind(NATIVE_SHADER_ANY);
+}
+
+// NATIVE_SHADER_*, for the next NativeRenderer_SetTexture and SetBlendMode.
+void NativeRenderer_SetShaderKind(int kind)
+{
+	if ((kind == NATIVE_SHADER_SOLID) && g_cfg_bilinearFiltering)
+	{
+		kind = NATIVE_SHADER_ANY; // a texel's neighbours show too
+	}
+	s_shaderKind = kind;
+	s_gteShaderSet = s_gteShaders[s_shaderTrack][kind];
+}
+
+internal u32 NativeRenderer_VersionOf(int x, int y, int w, int h)
+{
+	u32 version = 0;
+
+	for (int row = y / VRAM_CELL_H; row <= ((y + h - 1) / VRAM_CELL_H); row++)
+	{
+		for (int column = x / VRAM_CELL_W; column <= ((x + w - 1) / VRAM_CELL_W); column++)
+		{
+			version = MAX(version, s_vramCellVersion[row % VRAM_CELL_ROWS][column % (VRAM_WIDTH / VRAM_CELL_W)]);
+		}
+	}
+	return version;
+}
+
+// Remembered until that part of the VRAM changes.
+int NativeRenderer_TexelKindsNow(int tpage, int clut, int u0, int v0, int u1, int v1)
+{
+	static struct
+	{
+		u32 texture, box, version; // 0 = free
+		int kinds;
+	} s_known[1024];
+	const u32 texture = ((u32)(u16)tpage << 16) | (u16)clut;
+	const u32 box = ((u32)u0 << 24) | ((u32)v0 << 16) | ((u32)u1 << 8) | (u32)v1;
+	const u32 slot = (((texture * 31u) + box) * 2654435761u) >> 22;
+	const int format = (tpage >> 7) & 3;
+	const int bits = (format < 2) ? (4 << format) : 16;
+
+	if ((s_known[slot].version != 0) && (s_known[slot].texture == texture) && (s_known[slot].box == box))
+	{
+		if (s_known[slot].version != s_vramVersion)
+		{
+			const int left = ((tpage & 0xf) << 6) + ((u0 * bits) >> 4);
+			const int right = ((tpage & 0xf) << 6) + ((u1 * bits) >> 4);
+			u32 version = NativeRenderer_VersionOf(left, ((tpage & 0x10) << 4) + v0, right - left + 1, v1 - v0 + 1);
+
+			if (format < 2)
+			{
+				version = MAX(version, NativeRenderer_VersionOf((clut & 0x3f) << 4, (clut >> 6) & 0x1ff, 1 << bits, 1));
+			}
+			if (version > s_known[slot].version)
+			{
+				s_known[slot].version = 0;
+			}
+		}
+	}
+	else
+	{
+		s_known[slot].version = 0;
+	}
+	if (s_known[slot].version == 0)
+	{
+		s_known[slot].kinds = NativeRenderer_TexelKinds(tpage, clut, u0, v0, u1, v1);
+		s_known[slot].texture = texture;
+		s_known[slot].box = box;
+	}
+	s_known[slot].version = s_vramVersion;
+	return s_known[slot].kinds;
 }
 
 // What the texels of a rectangle of a texture page are: NATIVE_TEXELS_* bits.
@@ -2644,9 +2755,9 @@ void NativeRenderer_SetTrackCamera(const float *x, const float *y, const float *
 	const float params[4] = {h, tie, (float)model, nearer};
 	int i;
 
-	for (i = 0; i < 8; i++)
+	for (i = 0; i < 12; i++)
 	{
-		const GTEShader *sh = (i < 4) ? &s_gteTrackShaders[i] : &s_gteTrackSolidShaders[i - 4];
+		const GTEShader *sh = &s_gteShaders[1][i / 4][i % 4];
 
 		if (sh->shader == s_previousShader)
 		{
@@ -2684,7 +2795,16 @@ void NativeRenderer_SetStencilMode(int drawPrim)
 
 void NativeRenderer_SetBlendMode(BlendMode blendMode)
 {
-	if (s_previousBlendMode == blendMode)
+	local_persist int s_previousInShader;
+	const int inShader = (s_shaderKind == NATIVE_SHADER_BLEND) && (blendMode != BM_NONE);
+
+	if (inShader)
+	{
+		const float weight = (blendMode == BM_AVERAGE) ? 0.5f : ((blendMode == BM_ADD_QUATER_SOURCE) ? 0.25f : 1.0f);
+
+		glUniform2f(s_psxBlendLoc, weight, (blendMode == BM_AVERAGE) ? 0.5f : 0.0f);
+	}
+	if ((s_previousBlendMode == blendMode) && (s_previousInShader == inShader))
 	{
 		return;
 	}
@@ -2700,6 +2820,16 @@ void NativeRenderer_SetBlendMode(BlendMode blendMode)
 		}
 
 		NativeRenderer_EnableDepth(0);
+	}
+
+	s_previousInShader = inShader;
+	if (inShader)
+	{
+		// The factors are in the colour. The mask bit under it stays.
+		glBlendEquationSeparate((blendMode == BM_SUBTRACT) ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD, GL_FUNC_ADD);
+		glBlendFuncSeparate(GL_ONE, (blendMode == BM_AVERAGE) ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE, GL_ZERO, GL_ONE);
+		s_previousBlendMode = blendMode;
+		return;
 	}
 
 	switch (blendMode)
