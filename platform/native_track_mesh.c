@@ -303,6 +303,13 @@ struct NativeTrackMeshState
 
 global_variable struct NativeTrackMeshState s_trackMesh;
 
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+/* native_gl_track.c: the same mesh for OpenGL. */
+internal int NativeGlTrack_Build(void);
+internal void NativeGlTrack_Free(void);
+internal void NativeGlTrack_Patch(u32 vertex, const struct NativeTrackAtlasRect *rect);
+#endif
+
 /* Decode a draw bin back to what a draw needs (bin space defined up with
  * TRACK_DRAW_BIN_COUNT). Blend is the rect's ABR for a blended bin and
  * TRACK_ABR_OPAQUE otherwise; the UV delta is the texel offset from the primary
@@ -629,6 +636,9 @@ static void NativeTrackMesh_Free(void)
 	 * shape, freed here for exactly the same reason. */
 	N3DS_TrackAtlas_Free();
 	N3DS_TrackGeom_Free();
+#endif
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	NativeGlTrack_Free();
 #endif
 	free(s_trackMesh.verts);
 	free(s_trackMesh.indices);
@@ -1092,6 +1102,10 @@ static void NativeTrackAnim_QueueVertexUV(u32 vertIndex, const struct NativeTrac
 	{
 		return;
 	}
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	NativeGlTrack_Patch(vertIndex, rect);
+	return;
+#endif
 
 	NativeTrackAtlas_EncodeUV(rect, pageU, pageV, &u, &v, &atlasU, &atlasV);
 
@@ -1139,6 +1153,10 @@ static void NativeTrackAnim_QueueVertexPos(u32 vertIndex, const struct NativeTra
 	{
 		return;
 	}
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	NativeGlTrack_Patch(vertIndex, NULL);
+	return;
+#endif
 
 	s_vertPatchIndex[s_vertPatchCount] = (u16)vertIndex;
 	s_vertPatchXYZ[s_vertPatchCount * 3 + 0] = vert->x;
@@ -1602,11 +1620,13 @@ void NativeTrackAnim_PatchFrame(void)
 
 		rect = &s_trackMesh.atlas.rects[rectIdx];
 
+#if !defined(CTR_NATIVE_GL_RESIDENT) || !CTR_NATIVE_GL_RESIDENT /* no atlas there */
 		if ((rect->atlasUnit == TRACK_ATLAS_UNIT_INVALID) || (rect->atlasUnit != entry->buildUnit))
 		{
 			skipUnit++;
 			continue;
 		}
+#endif
 
 		frames = ANIMTEX_GETARRAY((struct AnimTex *)anim);
 
@@ -3661,6 +3681,9 @@ void NativeTrackMesh_Frame(struct Level *level, struct mesh_info *mesh)
 		s_builtBspNodes = mesh->numBspNodes;
 		s_trackMesh.bspNodeCount = (u32)mesh->numBspNodes;
 	}
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	NativeGlTrack_Build();
+#endif
 
 #if !defined(__3DS__)
 	/* Geometry/UV audit artifact: one OBJ per level into the gitignored

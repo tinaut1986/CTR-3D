@@ -111,6 +111,11 @@ internal int NativeRenderer_InitialiseGLExt(void);
 internal void NativeRenderer_DestroyTexture(TextureID texture);
 internal void NativeRenderer_SetScissorState(int enable);
 internal void NativeRenderer_EnableDepth(int enable);
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+internal void NativeRenderer_ApplyDepth(void);
+global_variable int s_residentDepth;    // this scene has resident geometry: packets are depth-tested against it
+global_variable int s_depthState = -1;  // 0 = no test, 1 = test, 2 = test and write
+#endif
 internal void NativeRenderer_SetViewPort(int x, int y, int width, int height);
 internal void NativeRenderer_SetPresentationAspect(int width, int height);
 internal void NativeRenderer_UpdatePresentationViewport(void);
@@ -279,7 +284,14 @@ void NativeRenderer_BeginScene(void)
 
 	NativeRenderer_UpdatePresentationViewport();
 	NativeRenderer_ClearPresentationBars();
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	s_residentDepth = 0;
+	s_depthState = -1;
+	glDepthMask(GL_TRUE);
+	glClear(GL_STENCIL_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+#else
 	glClear(GL_STENCIL_BUFFER_BIT);
+#endif
 
 	NativeRenderer_UpdateVRAM();
 	NativeRenderer_SetViewPort(s_presentViewport.x, s_presentViewport.y, s_presentViewport.w, s_presentViewport.h);
@@ -296,6 +308,10 @@ void NativeRenderer_BeginScene(void)
 
 void NativeRenderer_EndScene(void)
 {
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	s_residentDepth = 0;
+	NativeRenderer_ApplyDepth();
+#endif
 	s_framebufferNeedsUpdate = 1;
 
 	if (g_dbg_wireframeMode)
@@ -457,24 +473,28 @@ typedef struct
 	GLint psxSemiTransPassLoc;
 	GLint psxDrawMaskSetLoc;
 	GLint psxTextureOutputStpLoc;
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	GLint cameraLoc[4];
+#endif
 } GTEShader;
 
 internal int NativeRenderer_Shader_CheckShaderStatus(GLuint shader);
 internal int NativeRenderer_Shader_CheckProgramStatus(GLuint program);
-internal ShaderID NativeRenderer_Shader_Compile(const char *source, bool isPsxShader);
+internal ShaderID NativeRenderer_Shader_Compile(const char *source, const char *psxVertexShader);
 internal void NativeRenderer_GenerateCommonTextures(void);
 internal TextureID NativeRenderer_CreateRGBATexture(int width, int height, u8 *data);
-internal void NativeRenderer_CompilePSXShader(GTEShader *sh, const char *source);
+internal void NativeRenderer_CompilePSXShader(GTEShader *sh, const char *source, const char *vertexShader);
 internal void NativeRenderer_InitialisePSXShaders(void);
 internal void NativeRenderer_InitRG8LUT(void);
 internal void NativeRenderer_Ortho2D(float left, float right, float bottom, float top, float znear, float zfar);
 internal void NativeRenderer_SetShader(const ShaderID shader);
 internal void NativeRenderer_CopyRGBAFramebufferToVRAM(u32 *src, int x, int y, int w, int h, int update_vram, int flip_y);
 
-global_variable GTEShader s_gteShader4;
-global_variable GTEShader s_gteShader8;
-global_variable GTEShader s_gteShader16;
-global_variable GTEShader s_gteShader32Rgba;
+global_variable GTEShader s_gteShaders[4]; // by TexFormat
+global_variable const GTEShader *s_gteShaderSet = s_gteShaders;
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+global_variable GTEShader s_gteTrackShaders[4];
+#endif
 
 GLint u_projectionLoc;
 GLint u_bilinearFilterLoc;
@@ -639,12 +659,22 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 #define CTR_NATIVE_VERTEX_DESNAP 0
 #endif
 
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+// The packet's depth stamp (GrVertex.emitOrdinal, 65535 - view.z) on the axis of the resident track:
+// 1 - 128 / view.z, which the GPU interpolates exactly. The UI's stamps are all nearer than 64 units.
+#define GTE_DEPTH_ATTRIBUTE "	attribute float a_depth;\n"
+#define GTE_PACKET_DEPTH    "	gl_Position.z = 1.0 - 128.0 / max(65535.0 - a_depth, 64.0);\n"
+#else
+#define GTE_DEPTH_ATTRIBUTE ""
+#define GTE_PACKET_DEPTH    ""
+#endif
+
 #if defined(CTR_NATIVE) && CTR_NATIVE_VERTEX_DESNAP
 #define GTE_PERSPECTIVE_CORRECTION                                                                     \
 	"	vec2 desnapFrac = mod(a_extra.zw, 256.0) * (1.0 / 256.0);\n"                                        \
-	"	gl_Position = Projection * vec4(a_position.xy + desnapFrac, 0.0, 1.0);\n"
+	"	gl_Position = Projection * vec4(a_position.xy + desnapFrac, 0.0, 1.0);\n" GTE_PACKET_DEPTH
 #else
-#define GTE_PERSPECTIVE_CORRECTION "	gl_Position = Projection * vec4(a_position.xy, 0.0, 1.0);\n"
+#define GTE_PERSPECTIVE_CORRECTION "	gl_Position = Projection * vec4(a_position.xy, 0.0, 1.0);\n" GTE_PACKET_DEPTH
 #endif
 
 #define GTE_VERTEX_SHADER                                                                                          \
@@ -652,6 +682,7 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 	"	attribute vec4 a_texcoord; // uv, color multiplier, dither\n"                                                \
 	"	attribute vec4 a_color;\n"                                                                                   \
 	"	attribute vec4 a_extra; // texcoord.xy ofs, unused.xy\n"                                                     \
+	GTE_DEPTH_ATTRIBUTE                                                                                           \
 	"	uniform mat4 Projection;\n"                                                                                  \
 	"	const vec2 c_UVFudge = vec2(0.00025, 0.00025);\n"                                                            \
 	"	void main() {\n"                                                                                             \
@@ -667,6 +698,40 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 	"		v_page_clut.xy += c_UVFudge;\n"                                                                             \
 	"		v_page_clut.zw += c_UVFudge;\n" GTE_PERSPECTIVE_CORRECTION "		v_z = (gl_Position.z - 40.0) * 0.005;\n" \
 	"	}\n"
+
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+// The resident track (native_gl_track.c): model space in, projected here. Everything is times w = view.z / H until the
+// GPU divides; the draw order of a face moves it a little, as in ctr_track.v.pica.
+#define GTE_TRACK_VERTEX_SHADER                                                                      \
+	"	attribute vec4 a_position; // x, y, z, draw order\n"                                          \
+	"	attribute vec4 a_texcoord; // uv, color multiplier, dither\n"                                 \
+	"	attribute vec4 a_color;\n"                                                                    \
+	"	attribute vec2 a_extra; // page, clut\n"                                                      \
+	"	uniform mat4 Projection;\n"                                                                   \
+	"	uniform vec4 cameraX;\n"                                                                      \
+	"	uniform vec4 cameraY;\n"                                                                      \
+	"	uniform vec4 cameraW;\n"                                                                      \
+	"	uniform vec4 cameraH; // H, view.z units per draw order step\n"                               \
+	"	const vec2 c_UVFudge = vec2(0.00025, 0.00025);\n"                                             \
+	"	void main() {\n"                                                                              \
+	"		vec4 p = vec4(a_position.xyz, 1.0);\n"                                                       \
+	"		float w = dot(cameraW, p);\n"                                                                \
+	"		float tie = a_position.w * cameraH.y;\n"                                                     \
+	"		gl_Position = Projection * vec4(dot(cameraX, p), dot(cameraY, p), 0.0, w);\n"                \
+	"		gl_Position.z = w - 128.0 / cameraH.x + w * tie * (2.0 / 32735.0)\n"                         \
+	"			+ 128.0 * tie / (max(w * cameraH.x, 64.0) * cameraH.x);\n"                                  \
+	"		v_ditherCoord = vec2(0.0, 0.0);\n"                                                           \
+	"		v_texcoord = a_texcoord;\n"                                                                  \
+	"		v_color = a_color;\n"                                                                        \
+	"		v_color.xyz *= a_texcoord.z;\n"                                                              \
+	"		v_page_clut.x = fract(a_extra.x / 16.0) * 1024.0;\n"                                         \
+	"		v_page_clut.y = floor(a_extra.x / 16.0) * 256.0;\n"                                          \
+	"		v_page_clut.z = fract(a_extra.y / 64.0);\n"                                                  \
+	"		v_page_clut.w = floor(a_extra.y / 64.0) / 512.0;\n"                                          \
+	"		v_page_clut += vec4(c_UVFudge, c_UVFudge);\n"                                                \
+	"		v_z = 0.0;\n"                                                                                \
+	"	}\n"
+#endif
 
 internal int NativeRenderer_Shader_CheckShaderStatus(GLuint shader)
 {
@@ -725,8 +790,10 @@ internal int NativeRenderer_Shader_CheckProgramStatus(GLuint program)
 	return 0;
 }
 
-internal ShaderID NativeRenderer_Shader_Compile(const char *source, bool isPsxShader)
+// psxVertexShader: the one for a PSX fragment shader; NULL = `source` has both.
+internal ShaderID NativeRenderer_Shader_Compile(const char *source, const char *psxVertexShader)
 {
+	const bool isPsxShader = psxVertexShader != NULL;
 	const char *GLSL_HEADER_VERT = "	#version 140\n"
 	                               "	precision lowp  int;\n"
 	                               "	precision highp float;\n"
@@ -759,7 +826,7 @@ internal ShaderID NativeRenderer_Shader_Compile(const char *source, bool isPsxSh
 		strcat(extra_fs_defines, "#define BILINEAR_FILTER\n");
 	}
 
-	const char *vs_list_psx[] = {GLSL_HEADER_VERT, extra_vs_defines, gpu_shader_common, GTE_VERTEX_SHADER};
+	const char *vs_list_psx[] = {GLSL_HEADER_VERT, extra_vs_defines, gpu_shader_common, psxVertexShader};
 	const char *fs_list_psx[] = {GLSL_HEADER_FRAG, extra_fs_defines, gpu_shader_common, GPU_DITHERING, source};
 	const char *vs_list_src[] = {
 	    GLSL_HEADER_VERT,
@@ -814,6 +881,9 @@ internal ShaderID NativeRenderer_Shader_Compile(const char *source, bool isPsxSh
 	glBindAttribLocation(program, a_texcoord, "a_texcoord");
 	glBindAttribLocation(program, a_color, "a_color");
 	glBindAttribLocation(program, a_extra, "a_extra");
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	glBindAttribLocation(program, a_depth, "a_depth");
+#endif
 
 	glLinkProgram(program);
 	if (NativeRenderer_Shader_CheckProgramStatus(program) == 0)
@@ -879,9 +949,9 @@ internal TextureID NativeRenderer_CreateRGBATexture(int width, int height, u8 *d
 	return newTexture;
 }
 
-internal void NativeRenderer_CompilePSXShader(GTEShader *sh, const char *source)
+internal void NativeRenderer_CompilePSXShader(GTEShader *sh, const char *source, const char *vertexShader)
 {
-	sh->shader = NativeRenderer_Shader_Compile(source, true);
+	sh->shader = NativeRenderer_Shader_Compile(source, vertexShader);
 
 	sh->bilinearFilterLoc = glGetUniformLocation(sh->shader, "bilinearFilter");
 	sh->projectionLoc = glGetUniformLocation(sh->shader, "Projection");
@@ -891,14 +961,29 @@ internal void NativeRenderer_CompilePSXShader(GTEShader *sh, const char *source)
 	sh->psxSemiTransPassLoc = glGetUniformLocation(sh->shader, "psxSemiTransPass");
 	sh->psxDrawMaskSetLoc = glGetUniformLocation(sh->shader, "psxDrawMaskSet");
 	sh->psxTextureOutputStpLoc = glGetUniformLocation(sh->shader, "psxTextureOutputStp");
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	sh->cameraLoc[0] = glGetUniformLocation(sh->shader, "cameraX");
+	sh->cameraLoc[1] = glGetUniformLocation(sh->shader, "cameraY");
+	sh->cameraLoc[2] = glGetUniformLocation(sh->shader, "cameraW");
+	sh->cameraLoc[3] = glGetUniformLocation(sh->shader, "cameraH");
+#endif
 }
 
 internal void NativeRenderer_InitialisePSXShaders(void)
 {
-	NativeRenderer_CompilePSXShader(&s_gteShader4, gte_shader_4);
-	NativeRenderer_CompilePSXShader(&s_gteShader8, gte_shader_8);
-	NativeRenderer_CompilePSXShader(&s_gteShader16, gte_shader_16);
-	NativeRenderer_CompilePSXShader(&s_gteShader32Rgba, gte_shader_32_rgba);
+	const char *sources[4];
+
+	sources[TF_4_BIT] = gte_shader_4;
+	sources[TF_8_BIT] = gte_shader_8;
+	sources[TF_16_BIT] = gte_shader_16;
+	sources[TF_32_BIT_RGBA] = gte_shader_32_rgba;
+	for (int i = 0; i < 4; i++)
+	{
+		NativeRenderer_CompilePSXShader(&s_gteShaders[i], sources[i], GTE_VERTEX_SHADER);
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+		NativeRenderer_CompilePSXShader(&s_gteTrackShaders[i], sources[i], GTE_TRACK_VERTEX_SHADER);
+#endif
+	}
 }
 
 internal void NativeRenderer_InitRG8LUT(void)
@@ -1171,56 +1256,17 @@ internal void NativeRenderer_SetShader(const ShaderID shader)
 
 void NativeRenderer_SetTexture(TextureID texture, TexFormat texFormat)
 {
-	GLint texLoc = -1;
-	GLint lutLoc = -1;
+	const GTEShader *sh = &s_gteShaderSet[texFormat];
+	const GLint texLoc = sh->texLoc;
+	const GLint lutLoc = sh->lutLoc;
 
-	switch (texFormat)
-	{
-	case TF_4_BIT:
-		NativeRenderer_SetShader(s_gteShader4.shader);
-		u_bilinearFilterLoc = s_gteShader4.bilinearFilterLoc;
-		u_projectionLoc = s_gteShader4.projectionLoc;
-		texLoc = s_gteShader4.texLoc;
-		lutLoc = s_gteShader4.lutLoc;
-		u_texelSizeLoc = -1;
-		u_psxSemiTransPassLoc = s_gteShader4.psxSemiTransPassLoc;
-		u_psxDrawMaskSetLoc = s_gteShader4.psxDrawMaskSetLoc;
-		u_psxTextureOutputStpLoc = s_gteShader4.psxTextureOutputStpLoc;
-		break;
-	case TF_8_BIT:
-		NativeRenderer_SetShader(s_gteShader8.shader);
-		u_bilinearFilterLoc = s_gteShader8.bilinearFilterLoc;
-		u_projectionLoc = s_gteShader8.projectionLoc;
-		texLoc = s_gteShader8.texLoc;
-		lutLoc = s_gteShader8.lutLoc;
-		u_texelSizeLoc = -1;
-		u_psxSemiTransPassLoc = s_gteShader8.psxSemiTransPassLoc;
-		u_psxDrawMaskSetLoc = s_gteShader8.psxDrawMaskSetLoc;
-		u_psxTextureOutputStpLoc = s_gteShader8.psxTextureOutputStpLoc;
-		break;
-	case TF_16_BIT:
-		NativeRenderer_SetShader(s_gteShader16.shader);
-		u_bilinearFilterLoc = s_gteShader16.bilinearFilterLoc;
-		u_projectionLoc = s_gteShader16.projectionLoc;
-		texLoc = s_gteShader16.texLoc;
-		lutLoc = s_gteShader16.lutLoc;
-		u_texelSizeLoc = -1;
-		u_psxSemiTransPassLoc = s_gteShader16.psxSemiTransPassLoc;
-		u_psxDrawMaskSetLoc = s_gteShader16.psxDrawMaskSetLoc;
-		u_psxTextureOutputStpLoc = s_gteShader16.psxTextureOutputStpLoc;
-		break;
-	case TF_32_BIT_RGBA:
-		NativeRenderer_SetShader(s_gteShader32Rgba.shader);
-		u_bilinearFilterLoc = s_gteShader32Rgba.bilinearFilterLoc;
-		u_projectionLoc = s_gteShader32Rgba.projectionLoc;
-		texLoc = s_gteShader32Rgba.texLoc;
-		lutLoc = s_gteShader32Rgba.lutLoc;
-		u_texelSizeLoc = s_gteShader32Rgba.texelSizeLoc;
-		u_psxSemiTransPassLoc = s_gteShader32Rgba.psxSemiTransPassLoc;
-		u_psxDrawMaskSetLoc = s_gteShader32Rgba.psxDrawMaskSetLoc;
-		u_psxTextureOutputStpLoc = s_gteShader32Rgba.psxTextureOutputStpLoc;
-		break;
-	}
+	NativeRenderer_SetShader(sh->shader);
+	u_bilinearFilterLoc = sh->bilinearFilterLoc;
+	u_projectionLoc = sh->projectionLoc;
+	u_texelSizeLoc = (texFormat == TF_32_BIT_RGBA) ? sh->texelSizeLoc : -1;
+	u_psxSemiTransPassLoc = sh->psxSemiTransPassLoc;
+	u_psxDrawMaskSetLoc = sh->psxDrawMaskSetLoc;
+	u_psxTextureOutputStpLoc = sh->psxTextureOutputStpLoc;
 
 	if (g_dbg_texturelessMode)
 	{
@@ -1669,6 +1715,9 @@ void NativeRenderer_SetOffscreenState(const RECT16 *offscreenRect, const DISPENV
 		}
 
 		s_previousOffscreenState = 1;
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+		NativeRenderer_ApplyDepth();
+#endif
 
 		// set storage size first
 		if (s_previousOffscreen.w != offscreenRect->w || s_previousOffscreen.h != offscreenRect->h)
@@ -1701,6 +1750,9 @@ void NativeRenderer_SetOffscreenState(const RECT16 *offscreenRect, const DISPENV
 		}
 
 		s_previousOffscreenState = 0;
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+		NativeRenderer_ApplyDepth();
+#endif
 
 		NativeRenderer_FlushOffscreenToVRAM();
 		NativeRenderer_SetViewPort(s_presentViewport.x, s_presentViewport.y, s_presentViewport.w, s_presentViewport.h);
@@ -2194,8 +2246,65 @@ internal void NativeRenderer_EnableDepth(int enable)
 
 	s_previousDepthMode = enable;
 
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	NativeRenderer_ApplyDepth();
+#else
 	glDisable(GL_DEPTH_TEST);
+#endif
 }
+
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+// Opaque geometry writes depth, blended only tests it; none of it off the screen or with no resident geometry.
+internal void NativeRenderer_ApplyDepth(void)
+{
+	const int state = (!s_residentDepth || s_previousOffscreenState) ? 0 : (s_previousDepthMode ? 2 : 1);
+
+	if (state == s_depthState)
+	{
+		return;
+	}
+	s_depthState = state;
+	if (state == 0)
+	{
+		glDisable(GL_DEPTH_TEST);
+	}
+	else
+	{
+		glEnable(GL_DEPTH_TEST);
+	}
+	glDepthMask((state == 1) ? GL_FALSE : GL_TRUE);
+}
+
+void NativeRenderer_BeginResidentDepth(void)
+{
+	s_residentDepth = 1;
+	NativeRenderer_ApplyDepth();
+}
+
+void NativeRenderer_UseTrackShaders(int on)
+{
+	s_gteShaderSet = on ? s_gteTrackShaders : s_gteShaders;
+}
+
+// Of the shader NativeRenderer_SetTexture chose.
+void NativeRenderer_SetTrackCamera(const float *x, const float *y, const float *w, float h, float tie)
+{
+	const float params[4] = {h, tie, 0.0f, 0.0f};
+	int i;
+
+	for (i = 0; i < 4; i++)
+	{
+		if (s_gteTrackShaders[i].shader == s_previousShader)
+		{
+			glUniform4fv(s_gteTrackShaders[i].cameraLoc[0], 1, x);
+			glUniform4fv(s_gteTrackShaders[i].cameraLoc[1], 1, y);
+			glUniform4fv(s_gteTrackShaders[i].cameraLoc[2], 1, w);
+			glUniform4fv(s_gteTrackShaders[i].cameraLoc[3], 1, params);
+			return;
+		}
+	}
+}
+#endif
 
 void NativeRenderer_SetStencilMode(int drawPrim)
 {
@@ -2291,13 +2400,21 @@ internal void NativeRenderer_SetWireframe(int enable)
 	glPolygonMode(GL_FRONT_AND_BACK, enable ? GL_LINE : GL_FILL);
 }
 
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+// The packets' vertex buffer again, after a resident draw.
+void NativeRenderer_RebindVertexBuffer(void)
+{
+	s_curVertexBuffer ^= 1;
+	NativeRenderer_BindVertexBuffer();
+}
+#endif
+
 internal void NativeRenderer_BindVertexBuffer(void)
 {
-#ifdef __vita__
-	glBindBuffer(GL_ARRAY_BUFFER, s_glVertexBuffer[s_curVertexBuffer]);
-#else
+#ifndef __vita__
 	glBindVertexArray(s_glVertexArray[s_curVertexBuffer]);
 #endif
+	glBindBuffer(GL_ARRAY_BUFFER, s_glVertexBuffer[s_curVertexBuffer]);
 
 	glEnableVertexAttribArray(a_position);
 	glEnableVertexAttribArray(a_texcoord);
@@ -2308,6 +2425,10 @@ internal void NativeRenderer_BindVertexBuffer(void)
 	glVertexAttribPointer(a_texcoord, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof(GrVertex), &((GrVertex *)NULL)->u);
 	glVertexAttribPointer(a_color, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GrVertex), &((GrVertex *)NULL)->r);
 	glVertexAttribPointer(a_extra, 4, GL_BYTE, GL_FALSE, sizeof(GrVertex), &((GrVertex *)NULL)->tcx);
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	glEnableVertexAttribArray(a_depth);
+	glVertexAttribPointer(a_depth, 1, GL_UNSIGNED_SHORT, GL_FALSE, sizeof(GrVertex), &((GrVertex *)NULL)->emitOrdinal);
+#endif
 
 	s_curVertexBuffer++;
 	s_curVertexBuffer &= 1;

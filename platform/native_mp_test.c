@@ -19,6 +19,7 @@
  *   out=PATH    prefix for the pictures and the sums (OUT.txt)
  *   turbo=1     do not wait for the vblank
  *   jitter=0    1 = burn a random time each frame
+ *   track=1     0 = the track by packets (OpenGL resident builds)
  *   net=0       1 = through the network (--net-host / --net-join): frames, shot
  *               and the log count network frames, and the pads go through the
  *               game's own menus: row= picks the mode (0 VS, 1 battle, 2 arcade)
@@ -79,6 +80,13 @@ void NativeMpTest_ConfigureFromArgs(int argc, char **argv)
 		s_mpTest.dirty = NativeMpTest_Value(spec, "dirty=", 0);
 		s_mpTest.breakAt = NativeMpTest_Value(spec, "break=", 0);
 		s_mpTest.bye = NativeMpTest_Value(spec, "bye=", 0);
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+		{
+			extern int g_dbg_trackRender;
+
+			g_dbg_trackRender = NativeMpTest_Value(spec, "track=", 1);
+		}
+#endif
 		out = strstr(spec, "out=");
 		snprintf(s_mpTest.out, sizeof(s_mpTest.out), "%s", (out != NULL) ? (out + 4) : "mptest");
 		s_mpTest.out[strcspn(s_mpTest.out, ",")] = '\0';

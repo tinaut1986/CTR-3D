@@ -315,6 +315,21 @@ if(NOT CTR_NATIVE_FEEDBACK_BLUR)
     target_compile_definitions(ctr_native PRIVATE CTR_NATIVE_FEEDBACK_BLUR=0)
 endif()
 
+# The resident renderers drawn with OpenGL / vitaGL (native_gl_*.c) instead of
+# PlayStation packets, and a depth buffer to sort both. The Vita's default; PC
+# keeps the packets unless asked.
+if(VITA)
+    set(CTR_NATIVE_GL_RESIDENT_DEFAULT ON)
+else()
+    set(CTR_NATIVE_GL_RESIDENT_DEFAULT OFF)
+endif()
+option(CTR_NATIVE_GL_RESIDENT "OpenGL: draw the track from GPU buffers, not packets" ${CTR_NATIVE_GL_RESIDENT_DEFAULT})
+if(CTR_NATIVE_GL_RESIDENT AND NOT NINTENDO_3DS)
+    set(CTR_NATIVE_TRACK_RENDERER ON CACHE BOOL "Native track renderer" FORCE)
+    set(CTR_NATIVE_GTE_CAPTURE ON CACHE BOOL "Populate the GTE sub-pixel capture side table" FORCE)
+    target_compile_definitions(ctr_native PRIVATE CTR_NATIVE_GL_RESIDENT=1)
+endif()
+
 # Track censuses for the native track renderer (s27) -- one [TRKCENSUS] log
 # block per level load: vertex-pool edge sharing (the no-crack premise),
 # water/animated-vertex exclusion share, AnimTex inventory, and texture

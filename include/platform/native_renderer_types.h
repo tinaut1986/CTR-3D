@@ -123,6 +123,7 @@ typedef enum
 	a_texcoord,
 	a_color,
 	a_extra,
+	a_depth,
 } ShaderAttrib;
 
 typedef enum

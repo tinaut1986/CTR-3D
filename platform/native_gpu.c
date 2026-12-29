@@ -1440,7 +1440,11 @@ int g_dbg_pktDepthBias = 0;
  * own -- owner tested bias 0 and it was perfect, so the dial was removed.
  * The depth CAPTURE is still essential: without it the smoke falls back to the
  * parse-order ordinal axis, reads as infinitely far, and is occluded by all. */
+#if defined(__3DS__)
 int g_dbg_smokeDefer = 1;
+#else
+int g_dbg_smokeDefer = 0; /* packets keep their order here */
+#endif
 
 /* Skybox far-pin A/B (dumpreq 'skyfar'). Default ON. The range table and the
  * resolver branch it gates live in the guarded block below. */
@@ -1670,6 +1674,11 @@ internal u16 PacketDepth_UiStamp(u32 uiOrdinal)
 {
 	u32 slot;
 
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	/* Drawn in order: one depth, in front of everything. */
+	(void)uiOrdinal;
+	return (u16)0xFFFF;
+#endif
 #if defined(__3DS__)
 	/*
 	 * ORDERED UI PASS: every UI primitive gets the SAME stamp, the nearest
@@ -5082,6 +5091,27 @@ void DrawAllSplits()
 		{
 			NativeGpu_CaptureDeferredSmoke(&s_gpu.splits[i]);
 			continue;
+		}
+#endif
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+		/* The track's see-through faces: after the sky (depth 0 and 1), before the first see-through packet or the UI. */
+		if ((s_gpu.splits[i].numVerts > 0) && s_gpu.splits[i].drawenv.dfe)
+		{
+			extern void NativeGlTrack_DrawOpaque(void);
+			extern void NativeGlTrack_DrawBlended(void);
+			const u16 depth = s_gpu.vertexBuffer[s_gpu.splits[i].startVertex].emitOrdinal;
+			const DRAWENV drawenv = activeDrawEnv;
+			const DISPENV dispenv = activeDispEnv;
+
+			activeDrawEnv = s_gpu.splits[i].drawenv;
+			activeDispEnv = s_gpu.splits[i].dispenv;
+			NativeGlTrack_DrawOpaque();
+			if ((depth >= PKTDEPTH_UI_BASE) || ((s_gpu.splits[i].blendMode != BM_NONE) && (depth > 1)))
+			{
+				NativeGlTrack_DrawBlended();
+			}
+			activeDrawEnv = drawenv;
+			activeDispEnv = dispenv;
 		}
 #endif
 		DrawSplit(&s_gpu.splits[i]);

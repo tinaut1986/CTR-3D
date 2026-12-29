@@ -574,6 +574,13 @@ void CtrGpu_ExecDrawOTag(void *p)
 		{
 			ClearSplits();
 		}
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+		{
+			extern void NativeGlTrack_BeginWalk(void);
+
+			NativeGlTrack_BeginWalk();
+		}
+#endif
 
 #ifdef CTR_INTERNAL
 		{
