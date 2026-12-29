@@ -5553,11 +5553,18 @@ internal u8 *NativeGpu_StarRun(u8 *packet, u32 *walkIterations)
 	u8 *node = packet;
 	uintptr_t rHost = 0;
 	u32 rTok0 = 1, rTok1 = 0;
+	u16 emitOrdinal, parallaxOrdinal;
 
 	if (!g_dbg_starFast || !g_dbg_packetDepth || !g_dbg_skyFar || !s_skyNodeActive || !NativeGpu_IsStarPacket((uintptr_t)packet))
 	{
 		return node;
 	}
+	if (s_gpu.vertexIndex <= 0)
+	{
+		return node;
+	}
+	emitOrdinal = s_gpu.vertexBuffer[s_gpu.vertexIndex - 1].emitOrdinal;
+	parallaxOrdinal = s_gpu.vertexBuffer[s_gpu.vertexIndex - 1].parallaxOrdinal;
 	lo = s_tagMemoLast->lo;
 	hi = s_tagMemoLast->hi;
 
@@ -5587,7 +5594,7 @@ internal u8 *NativeGpu_StarRun(u8 *packet, u32 *walkIterations)
 		tile = (const TILE_1 *)node;
 
 		/* MakeVertexRect, MakeTexcoordQuadZero, MakeColourQuad, TriangulateQuad's
-		 * order, and the flat stamp: 0, the far plane. */
+		 * order, and the flat stamp of the star before it. */
 		memset(&v, 0, sizeof(v));
 		v.x = (s16)(tile->x0 + ox);
 		v.y = (s16)(tile->y0 + oy);
@@ -5596,6 +5603,8 @@ internal u8 *NativeGpu_StarRun(u8 *packet, u32 *walkIterations)
 		v.g = tile->g0;
 		v.b = tile->b0;
 		v.a = 255;
+		v.emitOrdinal = emitOrdinal;
+		v.parallaxOrdinal = parallaxOrdinal;
 		(void)NativeGpu_NextDepthStamp();
 		out = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
 		out[0] = v;
