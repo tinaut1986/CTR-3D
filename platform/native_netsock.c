@@ -61,12 +61,23 @@ int NetSock_Open(int port)
 
 	memset(&addr, 0, sizeof(addr));
 	addr.sin_family = AF_INET;
-	addr.sin_port = htons((unsigned short)port);
 	addr.sin_addr.s_addr = htonl(INADDR_ANY);
-	if (bind(s_sock, (struct sockaddr *)&addr, sizeof(addr)) != 0)
 	{
-		NetSock_Close();
-		return 0;
+		/* Any free port (0): the 3DS refuses that bind, so pick one here. */
+		int tries = (port == 0) ? 16 : 1;
+		int base = (port == 0) ? (49152 + (int)(NetSock_Ms() % 16000u)) : port;
+		int bound = 0;
+
+		for (int i = 0; (i < tries) && !bound; i++)
+		{
+			addr.sin_port = htons((unsigned short)(base + i));
+			bound = bind(s_sock, (struct sockaddr *)&addr, sizeof(addr)) == 0;
+		}
+		if (!bound)
+		{
+			NetSock_Close();
+			return 0;
+		}
 	}
 
 #if defined(_WIN32)
