@@ -1202,6 +1202,9 @@ void NetPlay_RaceStart(void)
 		 * the menu only clears it when a mode is chosen. */
 		gGT->gameMode1 &= GAME_MODE_VIBRATION_MASK | MAIN_MENU | LOADING;
 		gGT->gameMode2 &= CHEAT_ALL | LNG_CHANGE | LEV_SWAP | CREDITS | NO_LEV_INSTANCE;
+		/* The title's cutscene asks for its next scene; here nobody loads it, and
+		 * LOAD_Hub_SwapNow would wait for it forever. */
+		gGT->bool_AdvHub_NeedToSwapLEV = 0;
 		s_net.entering = 0;
 		s_net.running = 1;
 		g_ownView = s_net.status.self;

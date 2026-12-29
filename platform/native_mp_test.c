@@ -260,6 +260,14 @@ int NativeMpTest_BeginFrame(void)
 		}
 		if (NetPlay_InRound())
 		{
+			static int s_swapAsked;
+
+			if (s_mpTest.dirty && !s_swapAsked && (sdata->Loading.stage != LOAD_IDLE))
+			{
+				/* as the title's cutscene leaves it */
+				s_swapAsked = 1;
+				gGT->bool_AdvHub_NeedToSwapLEV = 1;
+			}
 			return 0;
 		}
 		if ((gGT->levelID == MAIN_MENU_LEVEL) && (sdata->Loading.stage == LOAD_IDLE))
