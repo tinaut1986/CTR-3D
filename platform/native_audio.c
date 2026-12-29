@@ -209,6 +209,13 @@ global_variable struct
 #define NATIVE_AUDIO_DIRECT_VOL_MAX         0x8000
 #define NATIVE_AUDIO_VBLANK_FRAMES          (NATIVE_AUDIO_SAMPLE_RATE / 60)
 #define NATIVE_AUDIO_BLOCK_FRAMES           256 // mixed at once
+#ifndef NATIVE_AUDIO_XA_THREAD
+#ifdef __vita__
+#define NATIVE_AUDIO_XA_THREAD 1 // the music is read and decoded by a thread (the 3DS has its own)
+#else
+#define NATIVE_AUDIO_XA_THREAD 0
+#endif
+#endif
 #define NATIVE_AUDIO_SCHEDULED_QUEUE_FRAMES (NATIVE_AUDIO_VBLANK_FRAMES * 16)
 #define NATIVE_AUDIO_XA_ZIGZAG_TAPS         29
 #define NATIVE_AUDIO_XA_ZIGZAG_PHASES       7
@@ -708,6 +715,33 @@ internal void NativeAudio_UnlockOutput(void)
 	{
 		SDL_UnlockAudioStream(s_audio.output.stream);
 	}
+}
+
+#if NATIVE_AUDIO_XA_THREAD
+global_variable SDL_Mutex *s_xaPumpMutex;
+#endif
+
+/* The output's lock, for whoever replaces the live XA stream: its thread is not in the middle of a sector either. */
+internal void NativeAudio_LockOutputAndXA(void)
+{
+#if NATIVE_AUDIO_XA_THREAD
+	if (s_xaPumpMutex != NULL)
+	{
+		SDL_LockMutex(s_xaPumpMutex);
+	}
+#endif
+	NativeAudio_LockOutput();
+}
+
+internal void NativeAudio_UnlockOutputAndXA(void)
+{
+	NativeAudio_UnlockOutput();
+#if NATIVE_AUDIO_XA_THREAD
+	if (s_xaPumpMutex != NULL)
+	{
+		SDL_UnlockMutex(s_xaPumpMutex);
+	}
+#endif
 }
 
 global_variable const int s_posTable[5] = {0, 60, 115, 98, 122};
@@ -5504,6 +5538,72 @@ internal int NativeAudio_XAStreamAheadCountNoLock(const struct NativeAudioXaStre
 // functions below.
 int N3DS_FramePaceOldClass(void);
 
+internal void NativeAudio_XAStreamPump(void);
+
+#if NATIVE_AUDIO_XA_THREAD
+/*
+ * Reading and decoding one sector of music takes the Vita 4 ms: a thread does it, one per vblank as the game would. It
+ * holds s_xaPumpMutex meanwhile, and so does whoever replaces the live stream (NativeAudio_LockOutputAndXA).
+ */
+global_variable SDL_Semaphore *s_xaPumpWake;
+global_variable SDL_Thread *s_xaPumpThread;
+global_variable SDL_AtomicInt s_xaPumpStop;
+
+internal int SDLCALL NativeAudio_XAPumpThreadMain(void *unused)
+{
+	(void)unused;
+	for (;;)
+	{
+		SDL_WaitSemaphore(s_xaPumpWake);
+		if (SDL_GetAtomicInt(&s_xaPumpStop))
+		{
+			return 0;
+		}
+		SDL_LockMutex(s_xaPumpMutex);
+		NativeAudio_XAStreamPump();
+		SDL_UnlockMutex(s_xaPumpMutex);
+	}
+}
+
+/* 0: there is no thread, the caller pumps. */
+internal int NativeAudio_XAPumpThreadWake(void)
+{
+	global_variable int tried;
+
+	if (s_audio.output.deterministicRenderMode)
+	{
+		return 0;
+	}
+	if (!tried)
+	{
+		tried = 1;
+		s_xaPumpMutex = SDL_CreateMutex();
+		s_xaPumpWake = SDL_CreateSemaphore(0);
+		if ((s_xaPumpMutex != NULL) && (s_xaPumpWake != NULL))
+		{
+			s_xaPumpThread = SDL_CreateThread(NativeAudio_XAPumpThreadMain, "ctr3d_music", NULL);
+		}
+	}
+	if (s_xaPumpThread == NULL)
+	{
+		return 0;
+	}
+	SDL_SignalSemaphore(s_xaPumpWake);
+	return 1;
+}
+
+internal void NativeAudio_XAPumpThreadStop(void)
+{
+	if (s_xaPumpThread != NULL)
+	{
+		SDL_SetAtomicInt(&s_xaPumpStop, 1);
+		SDL_SignalSemaphore(s_xaPumpWake);
+		SDL_WaitThread(s_xaPumpThread, NULL);
+		s_xaPumpThread = NULL;
+	}
+}
+#endif
+
 internal void NativeAudio_XAStreamPump(void)
 {
 	int active;
@@ -6318,7 +6418,7 @@ int NativeAudio_RestoreState(const void *src, int srcSize)
 		haveNewStream = 1;
 	}
 
-	NativeAudio_LockOutput();
+	NativeAudio_LockOutputAndXA();
 
 	NativeAudio_ResetVoicePcmArenaNoLock(0);
 	closed = NativeAudio_FreeXA();
@@ -6375,7 +6475,7 @@ int NativeAudio_RestoreState(const void *src, int srcSize)
 
 	NativeAudio_ClearOutputQueueNoLock();
 
-	NativeAudio_UnlockOutput();
+	NativeAudio_UnlockOutputAndXA();
 
 	// The old stream is captured+closed regardless of which branch above ran
 	// -- a restore can replace a track that was playing with one that wasn't.
@@ -8181,6 +8281,11 @@ void NativeAudio_StepVBlank(void)
 		 * made this safe before lever 3 existed.. */
 		NativeAudio_XAStreamPump();
 	}
+#elif NATIVE_AUDIO_XA_THREAD
+	if (!NativeAudio_XAPumpThreadWake())
+	{
+		NativeAudio_XAStreamPump();
+	}
 #else
 	NativeAudio_XAStreamPump();
 #endif
@@ -8351,6 +8456,10 @@ void NativeAudio_Shutdown(void)
 	 * -- N3DS_AudioThreadShutdown is null-safe for that case. */
 	N3DS_AudioThreadShutdown();
 	NativeAudio_PalVoiceShutdown();
+#endif
+
+#if NATIVE_AUDIO_XA_THREAD
+	NativeAudio_XAPumpThreadStop();
 #endif
 
 	if (s_audio.output.stream != NULL)
@@ -8793,11 +8902,11 @@ void NativeAudio_StopXA(void)
 {
 	struct NativeAudioXaClosedSource closed;
 
-	NativeAudio_LockOutput();
+	NativeAudio_LockOutputAndXA();
 
 	closed = NativeAudio_FreeXA();
 
-	NativeAudio_UnlockOutput();
+	NativeAudio_UnlockOutputAndXA();
 
 	if (closed.open)
 	{
@@ -8865,7 +8974,7 @@ int NativeAudio_PlayXATrack(int categoryID, int xaID, int volumeLeft, int volume
 		return 0;
 	}
 
-	NativeAudio_LockOutput();
+	NativeAudio_LockOutputAndXA();
 
 	closed = NativeAudio_FreeXA();
 	NativeAudio_XAStreamSwap(&s_audio.xaStream, &s_audio.xaPendingStream);
@@ -8884,7 +8993,7 @@ int NativeAudio_PlayXATrack(int categoryID, int xaID, int volumeLeft, int volume
 	s_audio.commonAttr.mask |= SPU_COMMON_CDVOLL | SPU_COMMON_CDVOLR;
 	s_audio.xa.active = 1;
 
-	NativeAudio_UnlockOutput();
+	NativeAudio_UnlockOutputAndXA();
 
 	if (closed.open)
 	{
@@ -8910,7 +9019,7 @@ int NativeAudio_PlayXAFile(const char *relativePath, int channelFilter, int volu
 		return 0;
 	}
 
-	NativeAudio_LockOutput();
+	NativeAudio_LockOutputAndXA();
 
 	closed = NativeAudio_FreeXA();
 	NativeAudio_XAStreamSwap(&s_audio.xaStream, &s_audio.xaPendingStream);
@@ -8929,7 +9038,7 @@ int NativeAudio_PlayXAFile(const char *relativePath, int channelFilter, int volu
 	s_audio.commonAttr.mask |= SPU_COMMON_CDVOLL | SPU_COMMON_CDVOLR;
 	s_audio.xa.active = 1;
 
-	NativeAudio_UnlockOutput();
+	NativeAudio_UnlockOutputAndXA();
 
 	if (closed.open)
 	{

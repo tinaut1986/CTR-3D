@@ -10,7 +10,7 @@
 #include "platform/native_win32.h"
 #endif
 #ifdef __vita__
-#include "platform/vita/vita_backend.h"
+#include "vita/vita_backend.h"
 #endif
 
 global_variable FILE *s_logStream = NULL;

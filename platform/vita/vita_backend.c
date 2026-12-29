@@ -115,7 +115,10 @@ static int LogThread(SceSize args, void *argp)
 
 int Vita_LogOpen(const char *path)
 {
-	s_log.file = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+	char full[256];
+
+	snprintf(full, sizeof(full), "%s%s", (strchr(path, ':') != NULL) ? "" : VITA_DATA_DIR "/", path);
+	s_log.file = sceIoOpen(full, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
 	if (s_log.file < 0)
 	{
 		return 0;
