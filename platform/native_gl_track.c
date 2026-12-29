@@ -19,6 +19,7 @@
 #define GLTRACK_UNTEXTURED 12
 #define GLTRACK_MIXED      13
 #define GLTRACK_KEYS       26
+#define GLTRACK_ANIMATED   8
 #define GLTRACK_TIE        1.0f /* view.z units per draw order step, as N3DS_TRACK_DRAWORDER_WEIGHT_DEFAULT */
 
 typedef struct
@@ -48,7 +49,7 @@ global_variable struct
 	u32 leafCount;
 	u32 keyFirst[GLTRACK_KEYS], keyCount[GLTRACK_KEYS];
 	float qx[4], qy[4], qw[4], h;
-	u8 *animated; /* by vertex: its texture changes, so nothing is known of its texels */
+	u8 *animated; /* by vertex: GLTRACK_ANIMATED and what the textures it has had are, NATIVE_TEXELS_* */
 	u8 *triKey;   /* by triangle of s_trackMesh.indices */
 	int spansStale;
 	int opaquePending, mixedPending, blendPending; /* still to draw in this walk */
@@ -69,19 +70,39 @@ global_variable struct
 	int kinds; /* 0 = free */
 } s_glTrackKnown[512];
 
+internal int GlTrack_KeyOf(const struct NativeTrackAtlasRect *rect, int kinds)
+{
+	const int format = (int)GetTPageFormat(rect->tpage) * 4;
+	int blend = TRACK_RECT_ABR(rect);
+
+	if (!(kinds & NATIVE_TEXELS_STP))
+	{
+		blend = TRACK_ABR_OPAQUE; /* no texel of it blends */
+	}
+	/* The blending shader leaves the clear ones out without discarding. */
+	if (kinds & ((blend != TRACK_ABR_OPAQUE) ? NATIVE_TEXELS_PLAIN : NATIVE_TEXELS_CLEAR))
+	{
+		return GLTRACK_MIXED + format + blend;
+	}
+	return format + blend;
+}
+
+internal int GlTrack_RectKinds(const struct NativeTrackAtlasRect *rect)
+{
+	return NativeRenderer_TexelKindsNow(rect->tpage, rect->clut, rect->minU, rect->minV, rect->maxU, rect->maxV);
+}
+
 /* A triangle's. */
 internal int GlTrack_Key(const u16 *tri)
 {
 	const struct NativeTrackAtlasRect *rect = GlTrack_Rect(s_trackMesh.verts[tri[0]].texRef);
-	int u0 = 255, v0 = 255, u1 = 0, v1 = 0, format, blend, kinds, i;
+	int u0 = 255, v0 = 255, u1 = 0, v1 = 0, i;
 	u32 texture, box, slot;
 
 	if (rect == NULL)
 	{
 		return GLTRACK_UNTEXTURED;
 	}
-	format = (int)GetTPageFormat(rect->tpage) * 4;
-	blend = TRACK_RECT_ABR(rect);
 	for (i = 0; i < 3; i++)
 	{
 		const struct NativeTrackVert *v = &s_trackMesh.verts[tri[i]];
@@ -100,17 +121,7 @@ internal int GlTrack_Key(const u16 *tri)
 		s_glTrackKnown[slot].texture = texture;
 		s_glTrackKnown[slot].box = box;
 	}
-	kinds = s_glTrackKnown[slot].kinds;
-	if (!(kinds & NATIVE_TEXELS_STP))
-	{
-		blend = TRACK_ABR_OPAQUE; /* no texel of it blends */
-	}
-	/* The blending shader leaves the clear ones out without discarding. */
-	if (kinds & ((blend != TRACK_ABR_OPAQUE) ? NATIVE_TEXELS_PLAIN : NATIVE_TEXELS_CLEAR))
-	{
-		return GLTRACK_MIXED + format + blend;
-	}
-	return format + blend;
+	return GlTrack_KeyOf(rect, s_glTrackKnown[slot].kinds);
 }
 
 internal int GlTrack_Blend(int key)
@@ -168,10 +179,14 @@ internal void NativeGlTrack_Patch(u32 i, const struct NativeTrackAtlasRect *rect
 		s_glTrack.verts[i].bright = bright;
 		return;
 	}
-	if (!s_glTrack.animated[i])
 	{
-		s_glTrack.animated[i] = 1;
-		s_glTrack.spansStale = 1;
+		const u8 seen = (u8)(s_glTrack.animated[i] | GLTRACK_ANIMATED | GlTrack_RectKinds(rect));
+
+		if (seen != s_glTrack.animated[i])
+		{
+			s_glTrack.animated[i] = seen;
+			s_glTrack.spansStale = 1;
+		}
 	}
 	GlTrack_WriteVertex(i, rect);
 }
@@ -217,14 +232,15 @@ internal void GlTrack_BuildSpans(void)
 		{
 			u8 *triKey = &s_glTrack.triKey[(range->firstIndex + i) / 3];
 
-			if ((*triKey != GLTRACK_UNTEXTURED) && (s_glTrack.animated[src[i]] | s_glTrack.animated[src[i + 1]] | s_glTrack.animated[src[i + 2]]))
+			const int seen = s_glTrack.animated[src[i]] | s_glTrack.animated[src[i + 1]] | s_glTrack.animated[src[i + 2]];
+
+			if ((*triKey != GLTRACK_UNTEXTURED) && (seen != 0))
 			{
-				/* With the blend mode of its page again: other frames of it may have see-through texels. */
 				const struct NativeTrackAtlasRect *rect = GlTrack_Rect(s_trackMesh.verts[src[i]].texRef);
 
 				if (rect != NULL)
 				{
-					*triKey = (u8)(GLTRACK_MIXED + ((*triKey % GLTRACK_MIXED) & ~3) + TRACK_RECT_ABR(rect));
+					*triKey = (u8)GlTrack_KeyOf(rect, seen | GlTrack_RectKinds(rect));
 				}
 			}
 			count[*triKey] += 3;

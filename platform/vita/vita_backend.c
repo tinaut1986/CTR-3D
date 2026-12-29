@@ -94,8 +94,20 @@ int Vita_GlInit(void)
 
 	if (!started)
 	{
+		SceGxmMultisampleMode samples = SCE_GXM_MULTISAMPLE_4X;
+#ifdef CTR_INTERNAL
+		FILE *file = fopen(VITA_DATA_DIR "/msaa.txt", "r"); /* to measure what it costs: 0, 2 or 4 */
+
+		if (file != NULL)
+		{
+			const int wanted = fgetc(file);
+
+			fclose(file);
+			samples = (wanted == '0') ? SCE_GXM_MULTISAMPLE_NONE : ((wanted == '2') ? SCE_GXM_MULTISAMPLE_2X : samples);
+		}
+#endif
 		/* Its result only says whether the resolution had to be changed. */
-		vglInitExtended(0, VITA_SCREEN_W, VITA_SCREEN_H, 4 * 1024 * 1024, SCE_GXM_MULTISAMPLE_4X);
+		vglInitExtended(0, VITA_SCREEN_W, VITA_SCREEN_H, 4 * 1024 * 1024, samples);
 		started = 1;
 	}
 	return started;
