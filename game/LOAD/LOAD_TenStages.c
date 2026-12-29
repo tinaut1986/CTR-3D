@@ -161,6 +161,10 @@ int LOAD_TenStages(struct GameTracker *gGT, int loadingStage, struct BigHeader *
 
 			sdata->levelID = MainInit_StringToLevID(gGT->levelName);
 
+#ifdef CTR_NATIVE
+			DecalGlobal_NativeKeepFonts(gGT);
+#endif
+
 			// erase all memory loaded after first boot
 			MEMPACK_PopToState(sdata->bookmarkID);
 		}

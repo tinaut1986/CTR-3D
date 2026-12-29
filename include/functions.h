@@ -77,6 +77,9 @@ void DecalFont_DrawLineStrlen(char *str, s16 len, int posX, s16 posY, s16 fontTy
 int DecalFont_DrawMultiLine(char *str, int posX, int posY, int maxPixLen, s16 fontType, int flags);
 void DecalGlobal_EmptyFunc_MainFrame_ResetDB(void);
 void DecalGlobal_Clear(struct GameTracker *gGT);
+#ifdef CTR_NATIVE
+void DecalGlobal_NativeKeepFonts(struct GameTracker *gGT);
+#endif
 void DecalGlobal_Store(struct GameTracker *gGT, struct LevTexLookup *LTL);
 int *DecalGlobal_FindInLEV(struct Level *level, char *str);
 int *DecalGlobal_FindInMPK(u32 *icons, char *str);
