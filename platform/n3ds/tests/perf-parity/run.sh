@@ -45,3 +45,7 @@ gcc -O2 -w -DCTR_NATIVE -DBUILD=926 -DCTR_NATIVE_GTE_CAPTURE=1 -fno-short-enums 
 echo "== Resident model meshes vs the walk (working tree)"
 gcc -m32 -O2 -fno-pie -no-pie $defs -DCTR_NATIVE_MODEL_RENDERER=1 -D__3DS__ -I"$root/include" -I"$root" "$here/resident_main.c" -o "$work/resident"
 "$work/resident" 3000 ${CTR_DISC_IMAGE:+"$CTR_DISC_IMAGE"}
+
+echo "== Karts cut by water or ice: NativeModelSplit_Compose vs the walk's steps (working tree)"
+gcc -O2 -w -DCTR_NATIVE -DBUILD=926 -fno-short-enums -I"$root/include" -I"$root" "$here/split_test.c" -o "$work/split" -lm
+"$work/split" 300000

@@ -58,6 +58,7 @@ extern int NativeModelEmit_BeginInstance(const struct InstDrawPerPlayer *idpp, c
                                          const struct Instance *inst, int ghostComposite, u32 fadeColorWord);
 extern int NativeModelEmit_Triangle(const u32 *packedXY3, const u32 *packedZ3, const int *color3, const struct TextureLayout *tex, int blendOverride);
 extern int NativeModelEmit_Resident(const struct Instance *inst, const struct InstDrawPerPlayer *idpp, int depthFade);
+extern int NativeModelEmit_ResidentSplit(const struct Instance *inst, const struct InstDrawPerPlayer *idpp, int mode, int preTransform, int shade);
 extern void NativeModelEmit_EndInstance(void);
 extern int NativeModelEmit_SkipRetailDraw(void);
 extern int NativeModelEmit_SpecularEnabled(void);
@@ -65,6 +66,7 @@ extern int NativeModelEmit_SpecularEnabled(void);
  * header is included rather than mirrored: the gate's FIFO struct lives on this
  * file's stack, and the header pulls in nothing but <macros.h>. */
 #include <platform/native_model_gate.h>
+#include <platform/native_model_split.h>
 #endif
 
 #ifdef CTR_NATIVE
@@ -5488,10 +5490,43 @@ static void RenderBucket_DrawFunc_Special(struct RenderBucketDrawContext *ctx)
 	}
 }
 
+#if defined(CTR_NATIVE) && defined(CTR_NATIVE_MODEL_RENDERER) && CTR_NATIVE_MODEL_RENDERER
+/* A model cut at a height without walking it: its resident mesh and a clip plane
+ * (platform/native_model_split.h). 0 = walk it. Only the plain writers, and only
+ * the darkening the shader can do (every channel halved the same number of times). */
+static int RenderBucket_ResidentSplit(struct RenderBucketDrawContext *ctx, int mode, u32 sideSelector)
+{
+	const u32 writer = (u32)(uintptr_t)ctx->inst->funcPtr[1];
+	const int shade = ctx->inst->specLightX;
+	const int uncompress = (int)ctx->idpp->unkF0;
+	const int preTransform = (uncompress == RB_RETAIL_UNCOMPRESS_SPLIT) || (uncompress == RB_RETAIL_UNCOMPRESS_REFLECT);
+	int done = 0;
+
+	if (((writer != RB_RETAIL_INST_PRIM_NORMAL) && (writer != RB_RETAIL_INST_PRIM_SELECT_RANGE) && (writer != RB_RETAIL_INST_PRIM_CLAMP_DEPTH)) ||
+	    ((u32)(uintptr_t)ctx->inst->funcPtr[2] != sideSelector) || (shade < 0) || (shade > 7) ||
+	    ((ctx->inst->reflectionRGBA & 0xffffff) != ((0xffu >> shade) * 0x010101u)))
+	{
+		return 0;
+	}
+	if (NativeModelEmit_BeginInstance(ctx->idpp, ctx->pb, 0, 0, ctx->inst, 0, RenderBucket_Scratch()->split.fadeColor.word))
+	{
+		done = NativeModelEmit_SkipRetailDraw() && NativeModelEmit_ResidentSplit(ctx->inst, ctx->idpp, mode, preTransform, shade);
+		NativeModelEmit_EndInstance();
+	}
+	return done;
+}
+#endif
+
 static void RenderBucket_DrawFunc_Reflection(struct RenderBucketDrawContext *ctx)
 {
 	u32 *pCmd = (u32 *)ctx->idpp->ptrCommandList;
 
+#if defined(CTR_NATIVE) && defined(CTR_NATIVE_MODEL_RENDERER) && CTR_NATIVE_MODEL_RENDERER
+	if (RenderBucket_ResidentSplit(ctx, NATIVE_MODEL_SPLIT_REFLECT, RB_RETAIL_INST_FUNC2_SPLIT_NEGATIVE))
+	{
+		return;
+	}
+#endif
 	// NOTE(aalhendi): ASM-verified NTSC-U 926 0x8006c9c4-0x8006cdec;
 	// native uses the accepted explicit RenderBucketDrawContext split/FIFO ABI.
 	pCmd++;
@@ -5594,6 +5629,12 @@ static void RenderBucket_DrawFunc_Split(struct RenderBucketDrawContext *ctx)
 {
 	u32 *pCmd = (u32 *)ctx->idpp->ptrCommandList;
 
+#if defined(CTR_NATIVE) && defined(CTR_NATIVE_MODEL_RENDERER) && CTR_NATIVE_MODEL_RENDERER
+	if (RenderBucket_ResidentSplit(ctx, NATIVE_MODEL_SPLIT_WATER, RB_RETAIL_INST_FUNC2_SPLIT_BOTH_MASK))
+	{
+		return;
+	}
+#endif
 	// NOTE(aalhendi): ASM-verified against NTSC-U 926 0x8006b030-0x8006b24c.
 	// The called water split helper at 0x8006d094 is audited separately.
 	pCmd++;

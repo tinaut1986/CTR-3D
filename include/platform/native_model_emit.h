@@ -120,6 +120,11 @@ int NativeModelEmit_SpecularEnabled(void);
 // (platform/native_model_resident.h). 1 = done, skip the triangle walk.
 int NativeModelEmit_Resident(const struct Instance *worldInst, const struct InstDrawPerPlayer *idpp, int depthFade);
 
+// The same for an instance cut at idpp->splitLine (platform/native_model_split.h).
+// mode: NATIVE_MODEL_SPLIT_WATER or _REFLECT. preTransform: the walk would run the
+// vertices through idpp->m3x3 first. shade: the darkened part is colour >> shade.
+int NativeModelEmit_ResidentSplit(const struct Instance *worldInst, const struct InstDrawPerPlayer *idpp, int mode, int preTransform, int shade);
+
 // Closes the instance opened by BeginInstance. Safe to call after a
 // BeginInstance that returned 0.
 void NativeModelEmit_EndInstance(void);

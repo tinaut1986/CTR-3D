@@ -50,6 +50,7 @@ int NativeModelEmit_Triangle(const u32 *xy, const u32 *z, const int *c, const st
 	return 1;
 }
 int NativeModelEmit_Resident(const struct Instance *inst, const struct InstDrawPerPlayer *idpp, int depthFade) { (void)depthFade; (void)inst; (void)idpp; return 0; }
+int NativeModelEmit_ResidentSplit(const struct Instance *inst, const struct InstDrawPerPlayer *idpp, int mode, int preTransform, int shade) { (void)inst; (void)idpp; (void)mode; (void)preTransform; (void)shade; return 0; }
 void NativeModelEmit_EndInstance(void) {}
 int NativeModelEmit_SkipRetailDraw(void) { return 1; }
 int NativeModelEmit_SpecularEnabled(void) { return 1; }

@@ -620,6 +620,10 @@ void N3DS_TrackGeom_FlushPatched(void);
 void N3DS_ModelDraw_Begin(void);
 /* fade: the instance's far-colour fade, colour * fade[3] + fade[0..2] (0..1). */
 void N3DS_ModelDraw_Instance(const float *qx, const float *qy, const float *qw, float h, const float *fade);
+/* Cuts the instance just set: a vertex is kept when plane[0] * (w * screenX) +
+ * plane[1] * (w * screenY) + plane[2] * w + plane[3] >= 0. h as in Instance, which
+ * is also what ends the cut. */
+void N3DS_ModelDraw_Clip(const float plane[4], float h);
 /* startVertex is an N3DS_C3DAppendVertices return value; triangleCount spans
  * 3*triangleCount vertices from it. atlasIndex is a decode-cache atlas (the
  * same pool the packet path binds); textured 0 draws vertex-colour only, which
