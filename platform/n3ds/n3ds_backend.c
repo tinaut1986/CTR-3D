@@ -6540,6 +6540,7 @@ unsigned int N3DS_ReadButtons(void)
 	 *                  own controller gate): `padmux N` drives pad N with the
 	 *                  3DS buttons, 0 = off (retail single-pad bus), bare =
 	 *                  cycle the driven pad.
+	 *   netauto 1   -- multiplayer: this console's player presses X by itself.
 	 *   ownview N   -- one player per console (include/ctr_own_view.h): draw
 	 *                  only player N (1-4), full screen; 0 = split screen.
 	 *                  Set it in the menus, with padmux on: the layout is
@@ -7300,6 +7301,13 @@ unsigned int N3DS_ReadButtons(void)
 						snprintf(msg, sizeof(msg), "[CTR-3DS] padmux: 4 pads connected, driving pad %d", state);
 						N3DS_DebugLog(msg);
 					}
+				}
+				else if (strncmp(word, "netauto", 7) == 0)
+				{
+					/* Multiplayer: this console's player drives itself. */
+					extern int g_netAutoPad;
+
+					g_netAutoPad = atoi(word + 7);
 				}
 				else if (strncmp(word, "ownview", 7) == 0)
 				{

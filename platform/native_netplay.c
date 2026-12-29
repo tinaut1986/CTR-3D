@@ -961,6 +961,39 @@ internal void NetPlay_TraceFrame(void)
 }
 #endif
 
+#ifdef CTR_INTERNAL
+int g_netAutoPad = 0; /* dumpreq netauto: this console plays by itself */
+
+/* X through the menus, then held to drive. */
+internal void NetPlay_AutoPad(struct PlatformInputPadSnapshot *pad)
+{
+	const int menu = (sdata->gGT->gameMode1 & MAIN_MENU) != 0;
+
+	if (g_netAutoPad && (!menu || ((s_net.frame > 520u) && ((s_net.frame % 20u) < 4u))))
+	{
+		pad->buttons[1] &= (u8)~0x40;
+	}
+}
+
+/* Speed and waits, one line every 128 frames: no need to ask the console. */
+internal void NetPlay_TraceWait(u32 waited)
+{
+	static u32 s_start, s_total, s_worst;
+
+	s_total += waited;
+	s_worst = (waited > s_worst) ? waited : s_worst;
+	if ((s_net.frame % 128u) != 0)
+	{
+		return;
+	}
+	Platform_LogWarn("[NETTRACE] %u level %d: 128 frames in %u ms, waited %u, worst %u, delay %d\n", (unsigned)s_net.frame, (int)sdata->gGT->levelID,
+	                 (unsigned)(NetSock_Ms() - s_start), (unsigned)s_total, (unsigned)s_worst, (int)s_net.delay);
+	s_start = NetSock_Ms();
+	s_total = 0;
+	s_worst = 0;
+}
+#endif
+
 internal void NetPlay_MakeHash(void)
 {
 	const int slot = (int)((s_net.frame / NETPLAY_HASH_FRAMES) % NETPLAY_HASH_KEEP);
@@ -991,6 +1024,9 @@ internal void NetPlay_ReadOwnPad(void)
 	struct NetPad net;
 
 	Platform_InputReadOwnPad(&pad);
+#ifdef CTR_INTERNAL
+	NetPlay_AutoPad(&pad);
+#endif
 #if NETPLAY_SIM
 	NativeMpTest_NetPad(s_net.frame, s_net.status.self, &pad);
 #endif
@@ -1079,6 +1115,9 @@ internal int NetPlay_RunFrame(void)
 		s_net.status.waiting = 0;
 		NetPlay_Changed();
 	}
+#ifdef CTR_INTERNAL
+	NetPlay_TraceWait(NetSock_Ms() - start);
+#endif
 
 	for (int i = 0; i < s_net.status.players; i++)
 	{
