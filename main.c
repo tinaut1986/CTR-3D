@@ -24,7 +24,11 @@
 #define ExitCriticalSection()
 #elif __GNUC__
 #include <SDL3/SDL.h>
+#if !defined(__vita__)
 #include <SDL3/SDL_main.h>
+#else
+#include "platform/vita/vita_backend.h"
+#endif
 #define _EnterCriticalSection(x)
 #define EnterCriticalSection(x)
 #define ExitCriticalSection()
@@ -39,6 +43,7 @@
 #include "platform/native_savestate.h"
 #include "platform/native_mp_test.h"
 #include "platform/native_netplay.h"
+#include "platform/native_netmenu.h"
 
 #ifndef __GNUC__
 #define __attribute__(x)
@@ -180,6 +185,10 @@
 
 // After the version defines: two consoles only play with the same build.
 #include "platform/native_netplay.c"
+#if !defined(__3DS__)
+// The 3DS has the room on its bottom screen.
+#include "platform/native_netmenu.c"
+#endif
 
 static int NativeConsole_ShouldPauseOnError(void)
 {
@@ -221,7 +230,12 @@ static int NativeArg_IsVersion(const char *arg)
 }
 
 
+#if defined(__vita__)
+// vita_backend.c owns main(): the game needs a thread with a bigger stack.
+int CTR_VitaMain(int argc, char *argv[])
+#else
 int main(int argc, char *argv[])
+#endif
 {
 	for (int argIndex = 1; argIndex < argc; argIndex++)
 	{
@@ -255,10 +269,18 @@ int main(int argc, char *argv[])
 	N3DS_DebugLog("[CTR-3DS] main() entered");
 #endif
 
+#if defined(__vita__)
+	Vita_EarlyInit();
+#endif
+
 	printf("[CTR 3D] Starting...\n");
 	fflush(stdout);
 
+#if defined(__vita__)
+	const char *sdlBasePath = VITA_DATA_DIR;
+#else
 	const char *sdlBasePath = SDL_GetBasePath();
+#endif
 	printf("[CTR 3D] SDL base path: %s\n", sdlBasePath ? sdlBasePath : "(null)");
 	fflush(stdout);
 
@@ -271,6 +293,9 @@ int main(int argc, char *argv[])
 #endif
 		return NativeConsole_Return(1);
 	}
+#if defined(__vita__)
+	NativeAssets_UseSharedAssets(VITA_SHARED_DIR);
+#endif
 #if defined(__3DS__)
 	N3DS_DebugLog("[CTR-3DS] assets init ok");
 	N3DS_DebugLog(NativeAssets_GetBaseDir());
@@ -322,7 +347,9 @@ int main(int argc, char *argv[])
 	}
 #endif
 
-#ifdef USE_16BY9
+#if defined(__vita__)
+	Platform_Init("Crash Team Racing", VITA_SCREEN_W, VITA_SCREEN_H);
+#elif defined(USE_16BY9)
 	printf("[CTR 3D] Widescreen\n");
 	Platform_Init("Crash Team Racing", 1280, 720);
 #else

@@ -187,7 +187,7 @@ internal void Platform_UpdateHostAltKeyState(const s32 key, const s8 down)
 }
 
 #if defined(CTR_INTERNAL)
-internal void Platform_TakeScreenshot(void)
+void Platform_SaveScreenshot(const char *path)
 {
 #if defined(__3DS__)
 	// Reads back the GL default framebuffer, which the 3DS backend does not have.
@@ -195,11 +195,13 @@ internal void Platform_TakeScreenshot(void)
 #else
 	u8 *pixels = (u8 *)malloc(g_windowWidth * g_windowHeight * 4);
 
-	glReadPixels(0, 0, g_windowWidth, g_windowHeight, GL_BGRA, GL_UNSIGNED_BYTE, pixels);
+	glReadPixels(0, 0, g_windowWidth, g_windowHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 
-	SDL_Surface *surface = SDL_CreateSurfaceFrom(g_windowWidth, g_windowHeight, SDL_PIXELFORMAT_BGRA8888, pixels, g_windowWidth * 4);
+	SDL_Surface *surface = SDL_CreateSurfaceFrom(g_windowWidth, g_windowHeight, SDL_PIXELFORMAT_RGBX32, pixels, g_windowWidth * 4);
 
-	SDL_SaveBMP(surface, "SCREENSHOT.BMP");
+	// OpenGL counts the rows from the bottom.
+	SDL_FlipSurface(surface, SDL_FLIP_VERTICAL);
+	SDL_SaveBMP(surface, path);
 	SDL_DestroySurface(surface);
 
 	free(pixels);
@@ -505,7 +507,7 @@ internal void Platform_HandleKey(int key, char down)
 			break;
 		case SDL_SCANCODE_F12:
 			Platform_LogWarn("[CTR 3D] Saving screenshot...\n");
-			Platform_TakeScreenshot();
+			Platform_SaveScreenshot("SCREENSHOT.BMP");
 			break;
 		case SDL_SCANCODE_F3:
 			g_cfg_bilinearFiltering ^= 1;

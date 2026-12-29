@@ -27,7 +27,11 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #endif // def WIN32
 
 #define VRAM_FORMAT          GL_RG
+#ifdef __vita__
+#define VRAM_INTERNAL_FORMAT GL_RG
+#else
 #define VRAM_INTERNAL_FORMAT GL_RG32F
+#endif
 
 extern SDL_Window *g_window;
 
@@ -95,7 +99,9 @@ internal void NativeRenderer_ClearPresentationBars(void);
 internal void NativeRenderer_SetWireframe(int enable);
 internal void NativeRenderer_BindVertexBuffer(void);
 
+#ifndef __vita__
 global_variable GLuint s_glVertexArray[2];
+#endif
 global_variable GLuint s_glVertexBuffer[2];
 global_variable int s_curVertexBuffer = 0;
 
@@ -108,6 +114,12 @@ global_variable GLuint s_glOffscreenFramebuffer;
 
 internal int NativeRenderer_InitialiseGLContext(char *windowName, int fullscreen)
 {
+#ifdef __vita__
+	// vitaGL owns the screen; SDL's window is only there for its events.
+	(void)fullscreen;
+	g_window = SDL_CreateWindow(windowName, g_windowWidth, g_windowHeight, 0);
+	return Vita_GlInit();
+#else
 	SDL_WindowFlags windowFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
 
 	if (fullscreen)
@@ -150,16 +162,19 @@ internal int NativeRenderer_InitialiseGLContext(char *windowName, int fullscreen
 	}
 
 	return 1;
+#endif
 }
 
 internal int NativeRenderer_InitialiseGLExt(void)
 {
+#ifndef __vita__
 	GLenum err = gladLoadGL();
 
 	if (err == 0)
 	{
 		return 0;
 	}
+#endif
 
 	const char *rend = (const char *)glGetString(GL_RENDERER);
 	const char *vendor = (const char *)glGetString(GL_VENDOR);
@@ -203,7 +218,9 @@ int NativeRenderer_InitialiseRender(char *windowName, int width, int height, int
 
 void NativeRenderer_Shutdown(void)
 {
+#ifndef __vita__
 	glDeleteVertexArrays(2, s_glVertexArray);
+#endif
 	glDeleteBuffers(2, s_glVertexBuffer);
 
 	glDeleteFramebuffers(1, &s_glBlitFramebuffer);
@@ -221,7 +238,11 @@ void NativeRenderer_Shutdown(void)
 
 void NativeRenderer_UpdateSwapIntervalState(int swapInterval)
 {
+#ifdef __vita__
+	eglSwapInterval(0, swapInterval);
+#else
 	SDL_GL_SetSwapInterval(swapInterval);
+#endif
 }
 
 void NativeRenderer_BeginScene(void)
@@ -258,7 +279,9 @@ void NativeRenderer_EndScene(void)
 		NativeRenderer_SetWireframe(0);
 	}
 
+#ifndef __vita__
 	glBindVertexArray(0);
+#endif
 }
 
 //----------------------------------------------------------------------------------------
@@ -508,7 +531,7 @@ GLint u_psxTextureOutputStpLoc;
 	    "	float sampledStp = 0.0;\n"                                                                                                                  \
 	    "	const vec2 c_LUTTexel = vec2(1.0 / 256.0, 1.0 / 256.0);\n"                                                                                  \
 	    "	vec4 lut(vec2 rg) { return texture2D(s_rgLut, rg - c_LUTTexel * 0.0001); }\n" GPU_STP_PASS_FUNC "	vec4 bilinearTextureSample(vec2 P) {\n" \
-	    "		vec2 frac = fract(P);\n"                                                                                                                   \
+	    "		vec2 fr = fract(P);\n"                                                                                                                   \
 	    "		vec2 pixel = floor(P);\n"                                                                                                                  \
 	    "		vec2 C11 = samplePSX(pixel);\n"                                                                                                            \
 	    "		vec2 C21 = samplePSX(pixel + vec2(1.0, 0.0));\n"                                                                                           \
@@ -526,21 +549,21 @@ GLint u_psxTextureOutputStpLoc;
 	    "		float n21 = v21 - s21;\n"                                                                                                                  \
 	    "		float n12 = v12 - s12;\n"                                                                                                                  \
 	    "		float n22 = v22 - s22;\n"                                                                                                                  \
-	    "		float ax1 = mix(v11, v21, frac.x);\n"                                                                                                      \
-	    "		float ax2 = mix(v12, v22, frac.x);\n"                                                                                                      \
-	    "		float axm = mix(ax1, ax2, frac.y);\n"                                                                                                      \
-	    "		float sx1 = mix(s11, s21, frac.x);\n"                                                                                                      \
-	    "		float sx2 = mix(s12, s22, frac.x);\n"                                                                                                      \
-	    "		float stp = mix(sx1, sx2, frac.y);\n"                                                                                                      \
-	    "		float nx1 = mix(n11, n21, frac.x);\n"                                                                                                      \
-	    "		float nx2 = mix(n12, n22, frac.x);\n"                                                                                                      \
-	    "		float nonStp = mix(nx1, nx2, frac.y);\n"                                                                                                   \
-	    "		vec2 rg = mix(mix(C11, C21, frac.x), mix(C12, C22, frac.x), frac.y);\n"                                                                    \
+	    "		float ax1 = mix(v11, v21, fr.x);\n"                                                                                                      \
+	    "		float ax2 = mix(v12, v22, fr.x);\n"                                                                                                      \
+	    "		float axm = mix(ax1, ax2, fr.y);\n"                                                                                                      \
+	    "		float sx1 = mix(s11, s21, fr.x);\n"                                                                                                      \
+	    "		float sx2 = mix(s12, s22, fr.x);\n"                                                                                                      \
+	    "		float stp = mix(sx1, sx2, fr.y);\n"                                                                                                      \
+	    "		float nx1 = mix(n11, n21, fr.x);\n"                                                                                                      \
+	    "		float nx2 = mix(n12, n22, fr.x);\n"                                                                                                      \
+	    "		float nonStp = mix(nx1, nx2, fr.y);\n"                                                                                                   \
+	    "		vec2 rg = mix(mix(C11, C21, fr.x), mix(C12, C22, fr.x), fr.y);\n"                                                                    \
 	    "		sampledStp = stp;\n"                                                                                                                       \
 	    "		if(discardForSemiTransPass(axm, stp, nonStp)) { discard; }\n"                                                                              \
-	    "		vec4 x1 = mix(lut(C11), lut(C21), frac.x);\n"                                                                                              \
-	    "		vec4 x2 = mix(lut(C12), lut(C22), frac.x);\n"                                                                                              \
-	    "		vec4 t = mix(x1, x2, frac.y);\n"                                                                                                           \
+	    "		vec4 x1 = mix(lut(C11), lut(C21), fr.x);\n"                                                                                              \
+	    "		vec4 x2 = mix(lut(C12), lut(C22), fr.x);\n"                                                                                              \
+	    "		vec4 t = mix(x1, x2, fr.y);\n"                                                                                                           \
 	    "		t.w = 1.0 - t.w;\n"                                                                                                                        \
 	    "		return t;\n"                                                                                                                               \
 	    "	}\n"                                                                                                                                        \
@@ -670,16 +693,22 @@ internal ShaderID NativeRenderer_Shader_Compile(const char *source, bool isPsxSh
 	const char *GLSL_HEADER_VERT = "	#version 140\n"
 	                               "	precision lowp  int;\n"
 	                               "	precision highp float;\n"
+#ifndef __vita__								   
 	                               "	#define varying   out\n"
 	                               "	#define attribute in\n"
-	                               "	#define texture2D texture\n";
+	                               "	#define texture2D texture\n"
+#endif
+								   ;
 
 	const char *GLSL_HEADER_FRAG = "	#version 140\n"
 	                               "	precision lowp  int;\n"
 	                               "	precision highp float;\n"
+#ifndef __vita__
 	                               "	#define varying     in\n"
 	                               "	#define texture2D   texture\n"
-	                               "	out vec4 fragColor;\n";
+	                               "	out vec4 fragColor;\n"
+#endif
+								   ;
 
 	char extra_vs_defines[1024];
 	char extra_fs_defines[1024];
@@ -854,7 +883,9 @@ int NativeRenderer_InitialisePSX(void)
 
 	glDepthFunc(GL_LEQUAL);
 	glEnable(GL_STENCIL_TEST);
+#ifndef __vita__
 	glBlendColor(0.5f, 0.5f, 0.5f, 0.25f);
+#endif
 
 	// gen framebuffer
 	{
@@ -878,8 +909,16 @@ int NativeRenderer_InitialisePSX(void)
 			glBindFramebuffer(GL_FRAMEBUFFER, s_glBlitFramebuffer);
 
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_framebufferTexture, 0);
+#ifndef __vita__
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+#else
+			GLuint depthstencil;
+			glGenRenderbuffers(1, &depthstencil);
+			glBindRenderbuffer(GL_RENDERBUFFER, depthstencil);
+			glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, VRAM_WIDTH, VRAM_HEIGHT);
+			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depthstencil);
+#endif
 
 			glBindFramebuffer(GL_FRAMEBUFFER, 0);
 		}
@@ -906,8 +945,16 @@ int NativeRenderer_InitialisePSX(void)
 			glBindFramebuffer(GL_FRAMEBUFFER, s_glOffscreenFramebuffer);
 
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_offscreenRenderTexture, 0);
+#ifndef __vita__
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+#else
+			GLuint depthstencil;
+			glGenRenderbuffers(1, &depthstencil);
+			glBindRenderbuffer(GL_RENDERBUFFER, depthstencil);
+			glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, VRAM_WIDTH, VRAM_HEIGHT);
+			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depthstencil);
+#endif
 
 			glBindFramebuffer(GL_FRAMEBUFFER, 0);
 		}
@@ -941,8 +988,16 @@ int NativeRenderer_InitialisePSX(void)
 			glBindFramebuffer(GL_FRAMEBUFFER, s_glVramFramebuffer);
 
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_vramTexture, 0);
+#ifndef __vita__
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+#else
+			GLuint depthstencil;
+			glGenRenderbuffers(1, &depthstencil);
+			glBindRenderbuffer(GL_RENDERBUFFER, depthstencil);
+			glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, VRAM_WIDTH, VRAM_HEIGHT);
+			glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depthstencil);
+#endif
 
 			glBindFramebuffer(GL_FRAMEBUFFER, 0);
 		}
@@ -953,17 +1008,22 @@ int NativeRenderer_InitialisePSX(void)
 		int i;
 
 		glGenBuffers(MAX_NUM_VERTEX_BUFFERS, s_glVertexBuffer);
+#ifndef __vita__
 		glGenVertexArrays(MAX_NUM_VERTEX_BUFFERS, s_glVertexArray);
-
+#endif
 		for (i = 0; i < MAX_NUM_VERTEX_BUFFERS; i++)
 		{
+#ifndef __vita__
 			glBindVertexArray(s_glVertexArray[i]);
-
+#endif
 			glBindBuffer(GL_ARRAY_BUFFER, s_glVertexBuffer[i]);
+#ifndef __vita__
 			glBufferData(GL_ARRAY_BUFFER, sizeof(GrVertex) * MAX_VERTEX_BUFFER_SIZE, NULL, GL_DYNAMIC_DRAW);
+#endif
 		}
-
+#ifndef __vita__
 		glBindVertexArray(0);
+#endif
 	}
 
 	NativeRenderer_ResetDevice();
@@ -1435,7 +1495,12 @@ void NativeRenderer_ReadFramebufferDataToVRAM(void)
 		// effects sample PS1 VRAM. A delayed readback replays an older frame
 		// into VRAM and turns clock/idle blur into flicker; use the latest
 		// framebuffer texture here.
+#ifndef __vita__
 		glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+#else
+		void *tex_data = vglGetTexDataPointer(GL_TEXTURE_2D);
+		memcpy(pixels, tex_data, w * h * sizeof(u32));
+#endif
 		glBindTexture(GL_TEXTURE_2D, 0);
 		// NOTE(aalhendi): Keep the CPU-side VRAM mirror packed like PS1 VRAM.
 		// Host texture bindings are invalid after this direct GL texture read.
@@ -1494,7 +1559,12 @@ internal void NativeRenderer_FlushOffscreenToVRAM(void)
 		}
 
 		glBindTexture(GL_TEXTURE_2D, s_offscreenRenderTexture);
+#ifndef __vita__
 		glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+#else
+		void *tex_data = vglGetTexDataPointer(GL_TEXTURE_2D);
+		memcpy(pixels, tex_data, (size_t)s_previousOffscreen.w * (size_t)s_previousOffscreen.h * sizeof(u32));
+#endif
 		glBindTexture(GL_TEXTURE_2D, s_lastBoundTexture != (TextureID)-1 ? s_lastBoundTexture : 0);
 
 		NativeRenderer_CopyRGBAFramebufferToVRAM(pixels, s_previousOffscreen.x, s_previousOffscreen.y, s_previousOffscreen.w, s_previousOffscreen.h, 0, 1);
@@ -1635,7 +1705,9 @@ void NativeRenderer_StoreFrameBuffer(int x, int y, int w, int h)
 	// after drawing
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	NativePerf_BeginScope(NATIVE_PERF_BUCKET_FRAMEBUFFER_FLUSH);
+#ifndef __vita__
 	glFlush();
+#endif
 	NativePerf_EndScope(NATIVE_PERF_BUCKET_FRAMEBUFFER_FLUSH);
 
 	NativePerf_BeginScope(NATIVE_PERF_BUCKET_FRAMEBUFFER_ALLOC);
@@ -1649,7 +1721,12 @@ void NativeRenderer_StoreFrameBuffer(int x, int y, int w, int h)
 		// can sample it.
 		glBindTexture(GL_TEXTURE_2D, s_framebufferTexture);
 		NativePerf_BeginScope(NATIVE_PERF_BUCKET_FRAMEBUFFER_READBACK);
+#ifndef __vita__
 		glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+#else
+		void *tex_data = vglGetTexDataPointer(GL_TEXTURE_2D);
+		memcpy(pixels, tex_data, (size_t)w * (size_t)h * sizeof(u32));
+#endif
 		NativePerf_EndScope(NATIVE_PERF_BUCKET_FRAMEBUFFER_READBACK);
 		glBindTexture(GL_TEXTURE_2D, 0);
 
@@ -2048,7 +2125,11 @@ void NativeRenderer_PresentVRAMDisplay(void)
 void NativeRenderer_SwapWindow(void)
 {
 	NativePerf_BeginScope(NATIVE_PERF_BUCKET_SWAP_WINDOW);
+#ifdef __vita__
+	Vita_GlSwap();
+#else
 	SDL_GL_SwapWindow(g_window);
+#endif
 	NativePerf_EndScope(NATIVE_PERF_BUCKET_SWAP_WINDOW);
 }
 
@@ -2096,7 +2177,9 @@ void NativeRenderer_SetBlendMode(BlendMode blendMode)
 	{
 		if (s_previousBlendMode == BM_NONE)
 		{
+#ifndef __vita__
 			glBlendColor(0.25f, 0.25f, 0.25f, 0.5f);
+#endif
 			glEnable(GL_BLEND);
 		}
 
@@ -2108,7 +2191,9 @@ void NativeRenderer_SetBlendMode(BlendMode blendMode)
 	case BM_NONE:
 		if (s_previousBlendMode != BM_NONE)
 		{
+#ifndef __vita__
 			glBlendColor(1.f, 1.f, 1.f, 1.f);
+#endif
 			glDisable(GL_BLEND);
 		}
 
@@ -2116,8 +2201,12 @@ void NativeRenderer_SetBlendMode(BlendMode blendMode)
 		break;
 	case BM_AVERAGE:
 		glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+#ifdef __vita__
+		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+#else
 		// NOTE(aalhendi): keep RGB blend weight constant so alpha can carry the PS1 mask bit.
 		glBlendFuncSeparate(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ONE, GL_ZERO);
+#endif
 		break;
 	case BM_ADD:
 		glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
@@ -2129,7 +2218,11 @@ void NativeRenderer_SetBlendMode(BlendMode blendMode)
 		break;
 	case BM_ADD_QUATER_SOURCE:
 		glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+#ifdef __vita__
+		glBlendFuncSeparate(GL_SRC_COLOR, GL_ONE, GL_ONE, GL_ZERO);
+#else
 		glBlendFuncSeparate(GL_CONSTANT_COLOR, GL_ONE, GL_ONE, GL_ZERO);
+#endif
 		break;
 	}
 
@@ -2148,7 +2241,11 @@ internal void NativeRenderer_SetWireframe(int enable)
 
 internal void NativeRenderer_BindVertexBuffer(void)
 {
+#ifdef __vita__
+	glBindBuffer(GL_ARRAY_BUFFER, s_glVertexBuffer[s_curVertexBuffer]);
+#else
 	glBindVertexArray(s_glVertexArray[s_curVertexBuffer]);
+#endif
 
 	glEnableVertexAttribArray(a_position);
 	glEnableVertexAttribArray(a_texcoord);
@@ -2175,8 +2272,12 @@ void NativeRenderer_UpdateVertexBuffer(const GrVertex *vertices, int num_vertice
 
 	// assert(num_vertices <= MAX_VERTEX_BUFFER_SIZE);
 	NativeRenderer_BindVertexBuffer();
-
+#ifdef __vita__
+	if (num_vertices)
+		glBufferData(GL_ARRAY_BUFFER, num_vertices * sizeof(GrVertex), vertices, GL_DYNAMIC_DRAW);
+#else
 	glBufferSubData(GL_ARRAY_BUFFER, 0, num_vertices * sizeof(GrVertex), vertices);
+#endif
 	NativePerf_EndScope(NATIVE_PERF_BUCKET_RENDERER_VERTEX_UPLOAD);
 }
 
@@ -2189,18 +2290,22 @@ void NativeRenderer_DrawTriangles(int start_vertex, int triangles)
 
 void NativeRenderer_PushDebugLabel(const char *label)
 {
+#ifndef __vita__
 	if (!GLAD_GL_KHR_debug)
 	{
 		return;
 	}
 	glPushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, 0x8000, strlen(label), label);
+#endif
 }
 
 void NativeRenderer_PopDebugLabel(void)
 {
+#ifndef __vita__
 	if (!GLAD_GL_KHR_debug)
 	{
 		return;
 	}
 	glPopDebugGroup();
+#endif
 }

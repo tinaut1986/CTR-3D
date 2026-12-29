@@ -12,6 +12,9 @@ struct PlatformMempackArena
 
 void Platform_Init(const char *title, int width, int height);
 void Platform_Shutdown(void);
+#if defined(CTR_INTERNAL)
+void Platform_SaveScreenshot(const char *path); /* a BMP; nothing on the 3DS */
+#endif
 void Platform_InitScratchpad(void);
 const struct PlatformMempackArena *Platform_InitMempackArena(void);
 const struct PlatformMempackArena *Platform_GetMempackArena(void);

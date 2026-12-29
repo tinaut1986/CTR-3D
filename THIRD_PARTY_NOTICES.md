@@ -3,6 +3,16 @@
 This project vendors third-party software and contains modified third-party
 derivatives. Keep this file with source and binary distributions of CTR 3D.
 
+## CTR: High Octane
+
+Source: <https://github.com/Rinnegatamante/Crash-Team-Racing-High-Octane>
+
+The PS Vita branches (`__vita__`) of `platform/native_renderer.c`,
+`platform/native_glad.c` and `include/platform/native_glad.h` come from its
+commit `442f4553`, by Rinnegatamante.
+
+License: GPL-3.0
+
 ## PsyCross / Psy-X
 
 Source: <https://github.com/OpenDriver2/PsyCross>

@@ -25,6 +25,10 @@ static SOCKET s_sock = INVALID_SOCKET;
 static int s_sock = -1;
 #endif
 
+#ifdef __vita__
+#include "vita/vita_backend.h"
+#endif
+
 #ifdef __3DS__
 #include <3ds.h>
 int N3DS_NetEnsureSoc(void);
@@ -37,6 +41,11 @@ int NetSock_Open(int port)
 	NetSock_Close();
 #ifdef __3DS__
 	if (!N3DS_NetEnsureSoc())
+	{
+		return 0;
+	}
+#elif defined(__vita__)
+	if (!Vita_NetEnsure())
 	{
 		return 0;
 	}
@@ -132,6 +141,13 @@ void NetSock_Broadcast(int port, const void *data, int size)
 	to.pad = 0;
 	to.ip = 0xffffffffu;
 	NetSock_Send(&to, data, size);
+#ifdef __vita__
+	to.ip = Vita_NetBroadcastIp();
+	if (to.ip != 0)
+	{
+		NetSock_Send(&to, data, size);
+	}
+#endif
 #ifdef __3DS__
 	{
 		/* Some routers drop 255.255.255.255: the network's own address too. */
@@ -210,6 +226,16 @@ void NetSock_SleepMs(int ms)
 void NetSock_HostName(char *out, int size)
 {
 	snprintf(out, (size_t)size, "PLAYER");
+#ifdef __vita__
+	{
+		char name[11]; /* as many letters as the 3DS shows */
+
+		if (Vita_UserName(name, sizeof(name)) > 0)
+		{
+			snprintf(out, (size_t)size, "%s", name);
+		}
+	}
+#endif
 #ifdef __3DS__
 	{
 		/* The console's user name; what the 5x7 font cannot draw is left out. */

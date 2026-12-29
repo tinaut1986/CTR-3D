@@ -14,6 +14,7 @@ set(CMAKE_C_EXTENSIONS ON)
 # bottom screen print; CTR_PORT_VERSION (plain number) and CTR_PORT_IS_BETA go to
 # the generated ctr_version.h the updater uses.
 set(CTR_VERSION "" CACHE STRING "Version override (X.Y.Z); empty = derive from git")
+set(CTR_BUILD_ID "" CACHE STRING "Build ID override; empty = the git commit")
 set(CTR_CHANNEL "" CACHE STRING "Release channel baked into the binary: beta, release or empty")
 if(CTR_VERSION STREQUAL "")
     execute_process(
@@ -46,7 +47,7 @@ set(CTR_NATIVE_AUTHOR "Tinaut1986 (based on zando95 / CTR-tools)" CACHE STRING "
 # supplies the ARM11 arch flags (-march=armv6k -mtune=mpcore -mfloat-abi=hard),
 # and the find-root overrides below must not fire: devkitARM relies on the find
 # root to locate libctru/citro3d under $DEVKITPRO.
-if(NOT NINTENDO_3DS)
+if(NOT NINTENDO_3DS AND NOT VITA)
     if(NOT CMAKE_C_COMPILER_TARGET MATCHES "i.86" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "i.86")
         set(CMAKE_C_FLAGS "-m32 ${CMAKE_C_FLAGS}")
         set(CMAKE_EXE_LINKER_FLAGS "-m32 ${CMAKE_EXE_LINKER_FLAGS}")
@@ -88,7 +89,10 @@ execute_process(
     RESULT_VARIABLE CTR_NATIVE_GIT_DIRTY
     ERROR_QUIET
 )
-if(CTR_NATIVE_GIT_DIRTY EQUAL 0)
+if(CTR_BUILD_ID)
+    # build-vita.sh: git inside WSL sees a Windows checkout as modified.
+    set(CTR_NATIVE_BUILD_ID "${CTR_BUILD_ID}")
+elseif(CTR_NATIVE_GIT_DIRTY EQUAL 0)
     set(CTR_NATIVE_BUILD_ID "${CTR_NATIVE_GIT_HASH}")
 else()
     string(TIMESTAMP CTR_NATIVE_BUILD_TIMESTAMP "%Y%m%d%H%M%S" UTC)
@@ -102,6 +106,10 @@ if(NINTENDO_3DS)
     # structs parsed from on-disc game data, so a narrower enum silently shifts
     # field offsets. Force the wide form.
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fno-short-enums -Wno-error -g")
+elseif(VITA)
+    # Same reason as above. The game also relies on plain char being signed.
+    # SDL is built with the SDK's own enum size (see below).
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsigned-char -Wno-error -g -mtune=cortex-a9 -mfpu=neon")
 else()
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -msse -Wno-error -g")
 endif()
@@ -142,6 +150,9 @@ set(SDL_SNDIO OFF CACHE BOOL "" FORCE)
 set(SDL_SNDIO_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_X11_XSCRNSAVER OFF CACHE BOOL "" FORCE)
 set(SDL_X11_XTEST OFF CACHE BOOL "" FORCE)
+if(VITA)
+    set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
+endif()
 add_subdirectory(externals/SDL)
 endif()
 
@@ -169,7 +180,16 @@ if(NINTENDO_3DS)
     list(APPEND CTR_NATIVE_SOURCES platform/n3ds/update/update_manifest.c)
 endif()
 
+if(VITA)
+    list(APPEND CTR_NATIVE_SOURCES platform/vita/vita_backend.c)
+endif()
+
 add_executable(ctr_native ${CTR_NATIVE_SOURCES})
+
+if(VITA)
+    # The game's structures need 4-byte enums, as on the 3DS (see above).
+    set_source_files_properties(main.c PROPERTIES COMPILE_OPTIONS "-fno-short-enums")
+endif()
 
 if(NINTENDO_3DS)
     # The backend TU talks to libctru, which was built with the ARM EABI's
@@ -701,6 +721,8 @@ if(NINTENDO_3DS)
         ICON "${CMAKE_SOURCE_DIR}/metadata/icon.png"
     )
     ctr_create_3dsx(ctr_native SMDH ctr_native.smdh)
+elseif(VITA)
+    include("${CMAKE_SOURCE_DIR}/platform/vita/package.cmake")
 else()
     target_link_libraries(ctr_native SDL3::SDL3)
     target_link_options(ctr_native PRIVATE -static-libgcc)

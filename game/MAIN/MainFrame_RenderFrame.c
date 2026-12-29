@@ -365,6 +365,10 @@ void MainFrame_RenderFrame(struct GameTracker *gGT, struct GamepadSystem *gGamep
 			DecalFont_DrawLineOT(&fpsStr[0], 226, 4, FONT_SMALL, WHITE, (uint32_t *)gGT->otSwapchainDB[gGT->swapchainIndex]);
 		}
 	}
+#if !defined(__3DS__)
+	// The multiplayer panel of the machines with one screen: same slot, same reason.
+	NativeNetMenu_Draw((uint32_t *)gGT->otSwapchainDB[gGT->swapchainIndex]);
+#endif
 #endif
 
 	if ((gGT->renderFlags & RENDER_FLAG_CHECKERED_FLAG) != 0)
