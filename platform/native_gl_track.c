@@ -11,8 +11,14 @@
  */
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 
-#define GLTRACK_KEYS       13 /* format (4, 8, 16 bit) * 4 + PS1 blend mode (3 = opaque); the last = untextured */
+/*
+ * format (4, 8, 16 bit) * 4 + PS1 blend mode (3 = opaque), 12 = untextured. The first ones have no texel to leave out:
+ * every one shows or, with a blend mode, every one blends. From GLTRACK_MIXED on, the same for the textures that do;
+ * their shader discards, and the Vita's GPU then has to paint what is behind them too.
+ */
 #define GLTRACK_UNTEXTURED 12
+#define GLTRACK_MIXED      13
+#define GLTRACK_KEYS       26
 #define GLTRACK_TIE        1.0f /* view.z units per draw order step, as N3DS_TRACK_DRAWORDER_WEIGHT_DEFAULT */
 
 typedef struct
@@ -42,6 +48,9 @@ global_variable struct
 	u32 leafCount;
 	u32 keyFirst[GLTRACK_KEYS], keyCount[GLTRACK_KEYS];
 	float qx[4], qy[4], qw[4], h;
+	u8 *animated; /* by vertex: its texture changes, so nothing is known of its texels */
+	u8 *triKey;   /* by triangle of s_trackMesh.indices */
+	int spansStale;
 	int opaquePending, blendPending; /* still to draw in this walk */
 	int modelsPending;               /* with see-through faces */
 } s_glTrack;
@@ -53,9 +62,59 @@ internal const struct NativeTrackAtlasRect *GlTrack_Rect(u16 texRef)
 	return ((rect >= 0) && (rect < s_trackMesh.atlas.rectCount)) ? &s_trackMesh.atlas.rects[rect] : NULL;
 }
 
-internal int GlTrack_Key(const struct NativeTrackAtlasRect *rect)
+/* The same tile is all over a track. Emptied for each one. */
+global_variable struct
 {
-	return (rect == NULL) ? GLTRACK_UNTEXTURED : (((int)GetTPageFormat(rect->tpage) * 4) + TRACK_RECT_ABR(rect));
+	u32 texture, box;
+	int kinds; /* 0 = free */
+} s_glTrackKnown[512];
+
+/* A triangle's. */
+internal int GlTrack_Key(const u16 *tri)
+{
+	const struct NativeTrackAtlasRect *rect = GlTrack_Rect(s_trackMesh.verts[tri[0]].texRef);
+	int u0 = 255, v0 = 255, u1 = 0, v1 = 0, format, blend, kinds, i;
+	u32 texture, box, slot;
+
+	if (rect == NULL)
+	{
+		return GLTRACK_UNTEXTURED;
+	}
+	format = (int)GetTPageFormat(rect->tpage) * 4;
+	blend = TRACK_RECT_ABR(rect);
+	for (i = 0; i < 3; i++)
+	{
+		const struct NativeTrackVert *v = &s_trackMesh.verts[tri[i]];
+
+		u0 = (v->u < u0) ? v->u : u0;
+		u1 = (v->u > u1) ? v->u : u1;
+		v0 = (v->v < v0) ? v->v : v0;
+		v1 = (v->v > v1) ? v->v : v1;
+	}
+	texture = ((u32)(u16)rect->tpage << 16) | (u16)rect->clut;
+	box = ((u32)u0 << 24) | ((u32)v0 << 16) | ((u32)u1 << 8) | (u32)v1;
+	slot = (((texture * 31u) + box) * 2654435761u) >> 23;
+	if ((s_glTrackKnown[slot].kinds == 0) || (s_glTrackKnown[slot].texture != texture) || (s_glTrackKnown[slot].box != box))
+	{
+		s_glTrackKnown[slot].kinds = NativeRenderer_TexelKinds(rect->tpage, rect->clut, u0, v0, u1, v1);
+		s_glTrackKnown[slot].texture = texture;
+		s_glTrackKnown[slot].box = box;
+	}
+	kinds = s_glTrackKnown[slot].kinds;
+	if (!(kinds & NATIVE_TEXELS_STP))
+	{
+		blend = TRACK_ABR_OPAQUE; /* no texel of it blends */
+	}
+	if ((kinds & NATIVE_TEXELS_CLEAR) || ((blend != TRACK_ABR_OPAQUE) && (kinds & NATIVE_TEXELS_PLAIN)))
+	{
+		return GLTRACK_MIXED + format + blend;
+	}
+	return format + blend;
+}
+
+internal int GlTrack_Blend(int key)
+{
+	return (key == GLTRACK_UNTEXTURED) ? TRACK_ABR_OPAQUE : ((key % GLTRACK_MIXED) & 3);
 }
 
 /* A vertex as s_trackMesh has it now, with the texture page of `rect` (NULL = untextured). */
@@ -108,6 +167,11 @@ internal void NativeGlTrack_Patch(u32 i, const struct NativeTrackAtlasRect *rect
 		s_glTrack.verts[i].bright = bright;
 		return;
 	}
+	if (!s_glTrack.animated[i])
+	{
+		s_glTrack.animated[i] = 1;
+		s_glTrack.spansStale = 1;
+	}
 	GlTrack_WriteVertex(i, rect);
 }
 
@@ -120,6 +184,10 @@ internal void NativeGlTrack_Free(void)
 	free(s_glTrack.frame);
 	free(s_glTrack.spans);
 	free(s_glTrack.leafSpan);
+	free(s_glTrack.animated);
+	free(s_glTrack.triKey);
+	s_glTrack.animated = NULL;
+	s_glTrack.triKey = NULL;
 	s_glTrack.verts = NULL;
 	s_glTrack.indices = NULL;
 	s_glTrack.frame = NULL;
@@ -131,14 +199,85 @@ internal void NativeGlTrack_Free(void)
 	s_glTrack.blendPending = 0;
 }
 
-/* After the mesh build. 0 = no memory: the packets draw the track. */
-internal int NativeGlTrack_Build(void)
+/* Each leaf's triangles, by key. Again when more of the track turns out to be animated. */
+internal void GlTrack_BuildSpans(void)
 {
 	u32 leaf, i, spans = 0, out = 0;
 	int key;
+
+	s_glTrack.spansStale = 0;
+	for (leaf = 0; leaf < s_trackMesh.leafCount; leaf++)
+	{
+		const struct NativeTrackLeafRange *range = &s_trackMesh.leafRanges[leaf];
+		const u16 *src = &s_trackMesh.indices[range->firstIndex];
+		u32 count[GLTRACK_KEYS] = {0}, at[GLTRACK_KEYS];
+
+		for (i = 0; i + 2 < range->indexCount; i += 3)
+		{
+			u8 *triKey = &s_glTrack.triKey[(range->firstIndex + i) / 3];
+
+			if ((*triKey != GLTRACK_UNTEXTURED) && (s_glTrack.animated[src[i]] | s_glTrack.animated[src[i + 1]] | s_glTrack.animated[src[i + 2]]))
+			{
+				/* With the blend mode of its page again: other frames of it may have see-through texels. */
+				const struct NativeTrackAtlasRect *rect = GlTrack_Rect(s_trackMesh.verts[src[i]].texRef);
+
+				if (rect != NULL)
+				{
+					*triKey = (u8)(GLTRACK_MIXED + ((*triKey % GLTRACK_MIXED) & ~3) + TRACK_RECT_ABR(rect));
+				}
+			}
+			count[*triKey] += 3;
+		}
+		s_glTrack.leafSpan[leaf] = spans;
+		for (key = 0; key < GLTRACK_KEYS; key++)
+		{
+			at[key] = out;
+			if (count[key] != 0)
+			{
+				s_glTrack.spans[spans].first = out;
+				s_glTrack.spans[spans].count = count[key];
+				s_glTrack.spans[spans].key = key;
+				spans++;
+				out += count[key];
+			}
+		}
+		for (i = 0; i + 2 < range->indexCount; i += 3)
+		{
+			u32 *to = &at[s_glTrack.triKey[(range->firstIndex + i) / 3]];
+
+			memcpy(&s_glTrack.indices[*to], &src[i], 3 * sizeof(u16));
+			*to += 3;
+		}
+	}
+	s_glTrack.leafSpan[s_trackMesh.leafCount] = spans;
+	s_glTrack.leafCount = s_trackMesh.leafCount;
+	s_glTrack.indexCount = out;
 #ifdef CTR_INTERNAL
-	u32 perKey[GLTRACK_KEYS] = {0};
+	{
+		u32 perKey[GLTRACK_KEYS] = {0};
+
+		Platform_Log("[GLTRACK] verts=%u idx=%u leaves=%u spans=%u KB=%u\n", s_glTrack.vertCount, out, s_glTrack.leafCount, spans,
+		             (u32)(s_glTrack.vertCount * sizeof(GlTrackVertex) / 1024));
+		for (i = 0; i < spans; i++)
+		{
+			perKey[s_glTrack.spans[i].key] += s_glTrack.spans[i].count / 3;
+		}
+		for (key = 0; key < GLTRACK_KEYS; key++)
+		{
+			if (perKey[key] != 0)
+			{
+				Platform_Log("[GLTRACK] format=%d blend=%d mixed=%d triangles=%u\n", (key % GLTRACK_MIXED) / 4, GlTrack_Blend(key), key >= GLTRACK_MIXED,
+				             perKey[key]);
+			}
+		}
+	}
 #endif
+}
+
+/* After the mesh build. 0 = no memory: the packets draw the track. */
+internal int NativeGlTrack_Build(void)
+{
+	u32 i;
 
 	NativeGlTrack_Free();
 	if ((s_trackMesh.vertCount == 0) || (s_trackMesh.indexCount == 0) || (s_trackMesh.vertCount > 0x10000u))
@@ -150,7 +289,9 @@ internal int NativeGlTrack_Build(void)
 	s_glTrack.frame = malloc(s_trackMesh.indexCount * sizeof(u16));
 	s_glTrack.spans = malloc((size_t)s_trackMesh.leafCount * GLTRACK_KEYS * sizeof(GlTrackSpan));
 	s_glTrack.leafSpan = malloc((s_trackMesh.leafCount + 1) * sizeof(u32));
-	if ((s_glTrack.indices == NULL) || (s_glTrack.frame == NULL) || (s_glTrack.spans == NULL) || (s_glTrack.leafSpan == NULL))
+	s_glTrack.animated = calloc(s_trackMesh.vertCount, 1);
+	s_glTrack.triKey = malloc((s_trackMesh.indexCount / 3) + 1);
+	if ((s_glTrack.triKey == NULL) || (s_glTrack.animated == NULL) || (s_glTrack.indices == NULL) || (s_glTrack.frame == NULL) || (s_glTrack.spans == NULL) || (s_glTrack.leafSpan == NULL))
 	{
 		NativeGlTrack_Free();
 		return 0;
@@ -187,51 +328,12 @@ internal int NativeGlTrack_Build(void)
 		GlTrack_WriteVertex(i, GlTrack_Rect(s_trackMesh.verts[i].texRef));
 	}
 
-	for (leaf = 0; leaf < s_trackMesh.leafCount; leaf++)
+	memset(s_glTrackKnown, 0, sizeof(s_glTrackKnown));
+	for (i = 0; i + 2 < s_trackMesh.indexCount; i += 3)
 	{
-		const struct NativeTrackLeafRange *range = &s_trackMesh.leafRanges[leaf];
-		const u16 *src = &s_trackMesh.indices[range->firstIndex];
-
-		s_glTrack.leafSpan[leaf] = spans;
-		for (key = 0; key < GLTRACK_KEYS; key++)
-		{
-			const u32 first = out;
-
-			for (i = 0; i + 2 < range->indexCount; i += 3)
-			{
-				if (GlTrack_Key(GlTrack_Rect(s_trackMesh.verts[src[i]].texRef)) == key)
-				{
-					memcpy(&s_glTrack.indices[out], &src[i], 3 * sizeof(u16));
-					out += 3;
-				}
-			}
-			if (out != first)
-			{
-				s_glTrack.spans[spans].first = first;
-				s_glTrack.spans[spans].count = out - first;
-				s_glTrack.spans[spans].key = key;
-				spans++;
-			}
-		}
+		s_glTrack.triKey[i / 3] = (u8)GlTrack_Key(&s_trackMesh.indices[i]);
 	}
-	s_glTrack.leafSpan[s_trackMesh.leafCount] = spans;
-	s_glTrack.leafCount = s_trackMesh.leafCount;
-	s_glTrack.indexCount = out;
-	Platform_Log("[GLTRACK] verts=%u idx=%u leaves=%u spans=%u KB=%u\n", s_glTrack.vertCount, out, s_glTrack.leafCount, spans,
-	             (u32)(s_glTrack.vertCount * sizeof(GlTrackVertex) / 1024));
-#ifdef CTR_INTERNAL
-	for (i = 0; i < spans; i++)
-	{
-		perKey[s_glTrack.spans[i].key] += s_glTrack.spans[i].count / 3;
-	}
-	for (key = 0; key < GLTRACK_KEYS; key++)
-	{
-		if (perKey[key] != 0)
-		{
-			Platform_Log("[GLTRACK] format=%d blend=%d triangles=%u\n", key / 4, key & 3, perKey[key]);
-		}
-	}
-#endif
+	GlTrack_BuildSpans();
 	return 1;
 }
 
@@ -274,18 +376,19 @@ internal void GlTrack_Unbind(void)
 internal void GlTrack_Draw(int key, int pass)
 {
 	static const float s_noFade[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-	const TexFormat format = (key == GLTRACK_UNTEXTURED) ? TF_32_BIT_RGBA : (TexFormat)(key / 4);
+	const TexFormat format = (key == GLTRACK_UNTEXTURED) ? TF_32_BIT_RGBA : (TexFormat)((key % GLTRACK_MIXED) / 4);
 
 	if (s_glTrack.keyCount[key] == 0)
 	{
 		return;
 	}
+	NativeRenderer_UseTrackShaders((key < GLTRACK_UNTEXTURED) ? 2 : 1);
 	NativeRenderer_SetTexture((key == GLTRACK_UNTEXTURED) ? NativeRenderer_GetWhiteTexture() : NativeRenderer_GetVRAMTexture(), format);
 	NativeRenderer_SetTrackCamera(s_glTrack.qx, s_glTrack.qy, s_glTrack.qw, s_glTrack.h, GLTRACK_TIE, 0, 0.0f, s_noFade);
 	NativeRenderer_SetPSXDrawMaskSet(0);
 	NativeRenderer_SetPSXTextureOutputSTP(key != GLTRACK_UNTEXTURED);
 	NativeRenderer_SetOffscreenState(&activeDrawEnv.clip, &activeDispEnv, 0);
-	NativeRenderer_SetBlendMode((pass == 2) ? (BlendMode)(BM_AVERAGE + (key & 3)) : BM_NONE);
+	NativeRenderer_SetBlendMode((pass == 2) ? (BlendMode)(BM_AVERAGE + GlTrack_Blend(key)) : BM_NONE);
 	NativeRenderer_SetPSXTextureSemiTransPass(pass);
 	glDrawElements(GL_TRIANGLES, (GLsizei)s_glTrack.keyCount[key], GL_UNSIGNED_SHORT, (void *)(uintptr_t)(s_glTrack.keyFirst[key] * sizeof(u16)));
 }
@@ -302,6 +405,10 @@ internal int GlTrack_Prepare(void)
 	if ((g_dbg_trackRender == 0) || (s_glTrack.verts == NULL) || (snap->valid == 0) || (snap->degraded != 0) || (h == 0.0f))
 	{
 		return 0;
+	}
+	if (s_glTrack.spansStale)
+	{
+		GlTrack_BuildSpans();
 	}
 	for (key = 0; key < GLTRACK_KEYS; key++)
 	{
@@ -399,9 +506,12 @@ void NativeGlTrack_DrawOpaque(void)
 	NativeRenderer_SetupClipMode(&activeDrawEnv.clip, &activeDispEnv, 1);
 	for (key = 0; key < GLTRACK_KEYS; key++)
 	{
-		const int blended = (key != GLTRACK_UNTEXTURED) && ((key & 3) != TRACK_ABR_OPAQUE);
+		const int blended = GlTrack_Blend(key) != TRACK_ABR_OPAQUE;
 
-		GlTrack_Draw(key, blended ? 1 : 0);
+		if (!blended || (key >= GLTRACK_MIXED))
+		{
+			GlTrack_Draw(key, blended ? 1 : 0);
+		}
 		s_glTrack.blendPending |= blended && (s_glTrack.keyCount[key] != 0);
 	}
 	if (s_glTrack.modelsPending)
@@ -427,9 +537,9 @@ void NativeGlTrack_DrawBlended(void)
 	GlTrack_Bind();
 	NativeRenderer_SetStencilMode(0);
 	NativeRenderer_SetupClipMode(&activeDrawEnv.clip, &activeDispEnv, 1);
-	for (key = 0; key < GLTRACK_UNTEXTURED; key++)
+	for (key = 0; key < GLTRACK_KEYS; key++)
 	{
-		if ((key & 3) != TRACK_ABR_OPAQUE)
+		if (GlTrack_Blend(key) != TRACK_ABR_OPAQUE)
 		{
 			GlTrack_Draw(key, 2);
 		}

@@ -782,6 +782,25 @@ internal int ModelRes_BuildMesh(struct NativeModelResMesh *mesh)
 			texRect.tpage = tri->tex->tpage;
 			texRect.cell = (s16)(format + (blended ? MODELRES_UNIT_OPAQUE_TEXELS : 0));
 			texRect.cellBlend = (s16)(blended ? format : -1);
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+			if (mesh->writer == MODELRES_WRITER_NORMAL)
+			{
+				/* Only the halves that have texels, and without a discard where every texel shows. */
+				const struct TextureLayout *tex = tri->tex;
+				const int kinds = NativeRenderer_TexelKinds(tex->tpage, tex->clut, MIN(tex->u0, MIN(tex->u1, tex->u2)), MIN(tex->v0, MIN(tex->v1, tex->v2)),
+				                                            MAX(tex->u0, MAX(tex->u1, tex->u2)), MAX(tex->v0, MAX(tex->v1, tex->v2)));
+
+				if (!blended || !(kinds & NATIVE_TEXELS_STP))
+				{
+					texRect.cell = (s16)(format + ((kinds & NATIVE_TEXELS_CLEAR) ? 0 : MODELRES_UNIT_SOLID));
+					texRect.cellBlend = -1;
+				}
+				else if (kinds == NATIVE_TEXELS_STP)
+				{
+					texRect.cellBlend = (s16)(format + MODELRES_UNIT_SOLID);
+				}
+			}
+#endif
 			r = &texRect;
 		}
 #endif

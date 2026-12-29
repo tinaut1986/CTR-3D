@@ -67,6 +67,8 @@ struct NativeModelResConst
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 // NativeModelResGroup.unit there: the texture format, plus this for the opaque texels of a see-through face.
 #define MODELRES_UNIT_OPAQUE_TEXELS 4
+// ... and for a face whose texels all show.
+#define MODELRES_UNIT_SOLID         8
 
 // native_gl_model.c: a vertex/index buffer the CPU writes too, and "these bytes of it changed".
 void *NativeGlModel_Alloc(u32 bytes);

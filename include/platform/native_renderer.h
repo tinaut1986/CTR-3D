@@ -12,6 +12,15 @@ void NativeRenderer_EndScene(void);
 void NativeRenderer_UpdateSwapIntervalState(int swapInterval);
 void NativeRenderer_SwapWindow(void);
 void NativeRenderer_StoreFrameBuffer(int x, int y, int w, int h);
+void NativeRenderer_StoreFinishedFrame(int x, int y, int w, int h);
+// This part of VRAM is about to be read or written: finished frames that it lacks go into it now.
+void NativeRenderer_NeedFrameCopies(int x, int y, int w, int h);
+
+// Kinds of texels in a rectangle of a texture page.
+#define NATIVE_TEXELS_CLEAR 1 // left out
+#define NATIVE_TEXELS_STP   2 // what a see-through face blends
+#define NATIVE_TEXELS_PLAIN 4
+int NativeRenderer_TexelKinds(int tpage, int clut, int u0, int v0, int u1, int v1);
 void NativeRenderer_PresentVRAMDisplay(void);
 void NativeRenderer_PresentVRAMRect(int x, int y, int w, int h);
 void NativeRenderer_SaveVRAM(const char *outputFileName, int x, int y, int width, int height, int readFromFramebuffer);

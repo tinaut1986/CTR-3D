@@ -109,7 +109,7 @@ if(NINTENDO_3DS)
 elseif(VITA)
     # Same reason as above. The game also relies on plain char being signed.
     # SDL is built with the SDK's own enum size (see below).
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsigned-char -Wno-error -g -mtune=cortex-a9 -mfpu=neon")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsigned-char -fno-strict-aliasing -Wno-error -g -mtune=cortex-a9 -mfpu=neon")
 else()
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -msse -Wno-error -g")
 endif()

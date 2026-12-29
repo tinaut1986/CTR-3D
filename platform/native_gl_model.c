@@ -153,6 +153,7 @@ internal void GlModel_DrawGroup(const struct NativeModelEmitInstance *inst, cons
 	const int side = grp->cullable ? (inst->sideFlip ? 2 : 1) : 0;
 	const void *indices;
 
+	NativeRenderer_UseTrackShaders((textured && (grp->unit & MODELRES_UNIT_SOLID)) ? 2 : 1);
 	NativeRenderer_SetTexture(textured ? NativeRenderer_GetVRAMTexture() : NativeRenderer_GetWhiteTexture(),
 	                          textured ? (TexFormat)(grp->unit & (MODELRES_UNIT_OPAQUE_TEXELS - 1)) : TF_32_BIT_RGBA);
 	/* As near as the shadows, skid marks and tyres are moved (native_gte_capture.c): they come later, and a kart's own

@@ -4786,6 +4786,33 @@ internal void NativeGpu_PrepareFramebufferFeedback(int tpage)
  * unique name (see CLAUDE.md static-collision hazard). */
 global_variable int s_ngpuDeferSmokeNext = 0;
 
+/* The frame before is read back into VRAM only for whoever samples it (the pause's picture, blurs). Rows and not the whole
+ * page: the game keeps textures in the pages of the screen, below its last line. */
+internal void NativeGpu_NeedVRAM(int tpage, int v0, int v1, int v2, int v3)
+{
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	const int v[4] = {v0, v1, v2, v3};
+	int top = v0, bottom = v0;
+
+	for (int i = 1; i < 4; i++)
+	{
+		top = (v[i] < top) ? v[i] : top;
+		bottom = (v[i] > bottom) ? v[i] : bottom;
+	}
+
+	if (s_gpu.overrideTexture == 0)
+	{
+		NativeRenderer_NeedFrameCopies((tpage & 0xf) << 6, ((tpage & 0x10) ? 0x100 : 0) + top, 0x40 << GetTPageFormat(tpage), bottom - top + 1);
+	}
+#else
+	(void)tpage;
+	(void)v0;
+	(void)v1;
+	(void)v2;
+	(void)v3;
+#endif
+}
+
 internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 {
 	int tpage = activeDrawEnv.tpage;
@@ -6535,6 +6562,7 @@ internal int ProcessFlatPoly(P_TAG *polyTag)
 #if defined(CTR_NATIVE) && defined(CTR_NATIVE_BAKE_PARITY) && CTR_NATIVE_BAKE_PARITY
 			BakeParity_NotePolyFT3(poly);
 #endif
+			NativeGpu_NeedVRAM(poly->tpage, poly->v0, poly->v1, poly->v2, poly->v2);
 			AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage));
 
 			GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
@@ -6611,6 +6639,7 @@ internal int ProcessFlatPoly(P_TAG *polyTag)
 			s_ngpuDeferSmokeNext = 1;
 		}
 #endif
+		NativeGpu_NeedVRAM(poly->tpage, poly->v0, poly->v1, poly->v2, poly->v3);
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage));
 
 		GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
@@ -6687,6 +6716,7 @@ internal int ProcessGouraudPoly(P_TAG *polyTag)
 #if defined(CTR_NATIVE) && defined(CTR_NATIVE_BAKE_PARITY) && CTR_NATIVE_BAKE_PARITY
 		BakeParity_NotePolyGT3(poly);
 #endif
+		NativeGpu_NeedVRAM(poly->tpage, poly->v0, poly->v1, poly->v2, poly->v2);
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage));
 
 		GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
@@ -6723,6 +6753,7 @@ internal int ProcessGouraudPoly(P_TAG *polyTag)
 #if defined(CTR_NATIVE) && defined(CTR_NATIVE_BAKE_PARITY) && CTR_NATIVE_BAKE_PARITY
 		BakeParity_NotePolyGT4(poly);
 #endif
+		NativeGpu_NeedVRAM(poly->tpage, poly->v0, poly->v1, poly->v2, poly->v3);
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage));
 
 		GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
@@ -6787,6 +6818,7 @@ internal int ProcessTileAndSprt(P_TAG *polyTag)
 	{
 		SPRT *poly = (SPRT *)polyTag;
 
+		NativeGpu_NeedVRAM(activeDrawEnv.tpage, poly->v0, poly->v0, poly->v0, poly->v0 + poly->h - 1);
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(activeDrawEnv.tpage));
 
 		GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
@@ -6838,6 +6870,7 @@ internal int ProcessTileAndSprt(P_TAG *polyTag)
 	{
 		SPRT_8 *poly = (SPRT_8 *)polyTag;
 
+		NativeGpu_NeedVRAM(activeDrawEnv.tpage, poly->v0, poly->v0, poly->v0, poly->v0 + 8 - 1);
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(activeDrawEnv.tpage));
 
 		GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
@@ -6872,6 +6905,7 @@ internal int ProcessTileAndSprt(P_TAG *polyTag)
 	{
 		SPRT_16 *poly = (SPRT_16 *)polyTag;
 
+		NativeGpu_NeedVRAM(activeDrawEnv.tpage, poly->v0, poly->v0, poly->v0, poly->v0 + 16 - 1);
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(activeDrawEnv.tpage));
 
 		GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];

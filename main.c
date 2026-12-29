@@ -335,6 +335,8 @@ int main(int argc, char *argv[])
 #if defined(__3DS__)
 		N3DS_DebugLog("[CTR-3DS] FAIL: NativeAssets_Validate (disc image missing?)");
 		N3DS_ShowFatalAssetScreen(NativeAssets_GetAssetDir());
+#elif defined(__vita__)
+		Vita_ShowError("The game's disc image was not found.\n\nCopy your own Crash Team Racing (NTSC-U) image to\nux0:data/ctr3d/assets/ctr-u.bin");
 #endif
 		return NativeConsole_Return(1);
 	}

@@ -27,6 +27,8 @@ int Vita_HasShaderCompiler(void);
 void Vita_GlSwap(void);
 /* A line on the debug console, for what happens before the log exists. */
 void Vita_DebugLog(const char *line);
+/* A message on the screen, until the player closes it. For before the game starts. */
+void Vita_ShowError(const char *text);
 /* Starts the console's network once. Returns 0 when it is not available. */
 int Vita_NetEnsure(void);
 /* The Wi-Fi's broadcast address in network byte order, 0 without Wi-Fi. */

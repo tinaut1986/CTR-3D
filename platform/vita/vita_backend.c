@@ -3,10 +3,12 @@
 #include "vita_backend.h"
 
 #include <psp2/apputil.h>
+#include <psp2/common_dialog.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/io/stat.h>
+#include <psp2/message_dialog.h>
 #include <psp2/net/net.h>
 #include <psp2/net/netctl.h>
 #include <psp2/power.h>
@@ -111,6 +113,34 @@ int Vita_HasShaderCompiler(void)
 void Vita_GlSwap(void)
 {
 	vglSwapBuffers(GL_FALSE);
+}
+
+void Vita_ShowError(const char *text)
+{
+	SceMsgDialogUserMessageParam message;
+	SceMsgDialogParam param;
+
+	Vita_DebugLog(text);
+	if (!Vita_GlInit())
+	{
+		return;
+	}
+	memset(&message, 0, sizeof(message));
+	message.buttonType = SCE_MSG_DIALOG_BUTTON_TYPE_OK;
+	message.msg = (const SceChar8 *)text;
+	sceMsgDialogParamInit(&param);
+	param.mode = SCE_MSG_DIALOG_MODE_USER_MSG;
+	param.userMsgParam = &message;
+	if (sceMsgDialogInit(&param) < 0)
+	{
+		return;
+	}
+	while (sceMsgDialogGetStatus() == SCE_COMMON_DIALOG_STATUS_RUNNING)
+	{
+		glClear(GL_COLOR_BUFFER_BIT);
+		vglSwapBuffers(GL_TRUE); /* draws the dialog */
+	}
+	sceMsgDialogTerm();
 }
 
 int Vita_NetEnsure(void)
