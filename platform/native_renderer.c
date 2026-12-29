@@ -2028,6 +2028,11 @@ void NativeRenderer_UpdateVRAM(void)
 
 	glBindTexture(GL_TEXTURE_2D, s_vramTexture);
 
+#ifdef __vita__
+	// A new copy each time: without swaps they fill the memory in 128 frames
+	// and vitaGL then waits four seconds.
+	if (!s_noShaders)
+#endif
 	glTexImage2D(GL_TEXTURE_2D, 0, VRAM_INTERNAL_FORMAT, VRAM_WIDTH, VRAM_HEIGHT, 0, VRAM_FORMAT, GL_UNSIGNED_BYTE, vram);
 	NativePerf_EndScope(NATIVE_PERF_BUCKET_RENDERER_UPDATE_VRAM);
 }
