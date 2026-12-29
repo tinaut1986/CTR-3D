@@ -410,6 +410,10 @@ static struct MenuRow s_optMainRowsScrapbook[] = {
  * retail-identical. */
 struct MenuRow *NativeOptions_MainMenuRows(struct MenuRow *rows)
 {
+	if (NetPlay_InRound())
+	{
+		return NetPlay_MainMenuRows();
+	}
 #ifdef __3DS__
 	NativeOptions_RefreshLabels();
 

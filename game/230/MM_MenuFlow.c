@@ -87,7 +87,7 @@ void MM_MenuProc_Main(struct RectMenu *mainMenu)
 			gGT->numPlyrNextGame = 1;
 
 			// if no buttons pressed, check demo mode
-			if (sdata->gGamepads->anyoneHeldCurr == 0)
+			if ((sdata->gGamepads->anyoneHeldCurr == 0) && !NetPlay_InRound())
 			{
 				gGT->demoCountdownTimer--;
 
@@ -278,6 +278,13 @@ void MM_MenuProc_Main(struct RectMenu *mainMenu)
 // NOTE(aalhendi): ASM-verified against NTSC-U 926 overlay 230 0x800ad448-0x800ad560.
 void MM_ToggleRows_PlayerCount(void)
 {
+	if (NetPlay_InRound())
+	{
+		// start on the only row that is not locked
+		D230.menuPlayers1P2P.rowSelected = NetPlay_PlayerCount(1) - 1;
+		D230.menuPlayers2P3P4P.rowSelected = NetPlay_PlayerCount(2) - 2;
+	}
+
 	for (s32 rowIndex = 0; rowIndex < MM_PLAYER_1P2P_SELECTABLE_ROWS; rowIndex++)
 	{
 		struct MenuRow *row = &D230.rowsPlayers1P2P[rowIndex];
@@ -285,7 +292,7 @@ void MM_ToggleRows_PlayerCount(void)
 		// unlock row
 		row->stringIndex &= MENU_ROW_LNG_MASK;
 
-		if (!MainFrame_HaveAllPads(rowIndex + 1))
+		if (!MainFrame_HaveAllPads(rowIndex + 1) || (NetPlay_PlayerCount(rowIndex + 1) != (rowIndex + 1)))
 		{
 			// lock row
 			row->stringIndex |= MENU_ROW_LOCKED;
@@ -299,7 +306,7 @@ void MM_ToggleRows_PlayerCount(void)
 		// unlock row
 		row->stringIndex &= MENU_ROW_LNG_MASK;
 
-		if (!MainFrame_HaveAllPads(rowIndex + 2))
+		if (!MainFrame_HaveAllPads(rowIndex + 2) || (NetPlay_PlayerCount(rowIndex + 2) != (rowIndex + 2)))
 		{
 			// lock row
 			row->stringIndex |= MENU_ROW_LOCKED;
@@ -329,7 +336,7 @@ void MM_MenuProc_1p2p(struct RectMenu *menu)
 		if ((row >= 0) && (row < MM_PLAYER_1P2P_SELECTABLE_ROWS))
 		{
 			// row 0 is 1P, row 1 is 2P
-			gGT->numPlyrNextGame = menu->rowSelected + 1;
+			gGT->numPlyrNextGame = NetPlay_PlayerCount(menu->rowSelected + 1);
 
 			// go to difficulty box
 			menu->ptrNextBox_InHierarchy = &D230.menuDifficulty;
@@ -362,7 +369,7 @@ void MM_MenuProc_2p3p4p(struct RectMenu *menu)
 		if ((row >= 0) && (row < MM_PLAYER_2P3P4P_SELECTABLE_ROWS))
 		{
 			// row 0 is 2P, row 1 is 3P, row 2 is 4P
-			gGT->numPlyrNextGame = menu->rowSelected + 2;
+			gGT->numPlyrNextGame = NetPlay_PlayerCount(menu->rowSelected + 2);
 
 			D230.titleMenuState = TITLE_MENU_STATE_EXITING;
 			D230.desiredMenuIndex = MM_EXIT_ROUTE_CHARACTER_SELECT;

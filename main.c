@@ -38,6 +38,7 @@
 #include "platform/native_replay_scheduler.h"
 #include "platform/native_savestate.h"
 #include "platform/native_mp_test.h"
+#include "platform/native_netplay.h"
 
 #ifndef __GNUC__
 #define __attribute__(x)
@@ -176,6 +177,9 @@
 #ifndef CTR_NATIVE_BUILD_ID
 #define CTR_NATIVE_BUILD_ID "unknown"
 #endif
+
+// After the version defines: two consoles only play with the same build.
+#include "platform/native_netplay.c"
 
 static int NativeConsole_ShouldPauseOnError(void)
 {
@@ -356,6 +360,10 @@ int main(int argc, char *argv[])
 
 	// --mp-test: a multiplayer race with scripted pads (native_mp_test.c).
 	NativeMpTest_ConfigureFromArgs(argc, argv);
+#if !defined(__3DS__)
+	// --net-host / --net-join: the same, between processes (native_netplay.c).
+	NetPlay_ConfigureFromArgs(argc, argv);
+#endif
 
 #if defined(CTR_NATIVE_LOD_BIAS) && CTR_NATIVE_LOD_BIAS
 	// --lod-geo / --lod-tex start the run at a non-retail LOD distance, so a

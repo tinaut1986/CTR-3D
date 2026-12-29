@@ -38,6 +38,8 @@ void Platform_InputPadVibrate(int port, unsigned char *table, int len);
 int Platform_InputCapturePadSnapshots(struct PlatformInputPadSnapshot *dst, int count);
 int Platform_InputInstallPadSnapshots(const struct PlatformInputPadSnapshot *src, int count);
 void Platform_InputClearInstalledPadSnapshots(void);
+/* This machine's first pad, also while snapshots are installed. */
+void Platform_InputReadOwnPad(struct PlatformInputPadSnapshot *out);
 int Platform_InputGetStateSize(void);
 int Platform_InputCaptureState(void *dst, int dstSize);
 int Platform_InputRestoreState(const void *src, int srcSize);

@@ -19,6 +19,12 @@
  *   out=PATH    prefix for the pictures and the sums (OUT.txt)
  *   turbo=1     do not wait for the vblank
  *   jitter=0    1 = burn a random time each frame
+ *   net=0       1 = through the network (--net-host / --net-join): frames, shot
+ *               and the log count network frames, and the pads go through the
+ *               game's own menus: row= picks the mode (0 VS, 1 battle, 2 arcade)
+ *   dirty=0     1 = this process comes from another game (settings, unlocks)
+ *   break=0     network frame that changes a driver only here: a desync
+ *   bye=0       1 = say goodbye when closing
  *
  * OUT.txt has one line every 30 race frames with the sums of Lockstep_Hash;
  * two runs with the same settings must write the same file.
@@ -30,7 +36,7 @@ int g_nativeTurbo = 0;
 
 struct NativeMpTest
 {
-	int on, players, view, level, seed, bots, laps, finish, frames, shot, turbo, jitter;
+	int on, players, view, level, seed, bots, laps, finish, frames, shot, turbo, jitter, net, row, dirty, breakAt, bye, close;
 	int state, menuFrames, raceFrames;
 	char out[200];
 	FILE *log;
@@ -68,6 +74,11 @@ void NativeMpTest_ConfigureFromArgs(int argc, char **argv)
 		s_mpTest.shot = NativeMpTest_Value(spec, "shot=", 600);
 		s_mpTest.turbo = NativeMpTest_Value(spec, "turbo=", 1);
 		s_mpTest.jitter = NativeMpTest_Value(spec, "jitter=", 0);
+		s_mpTest.net = NativeMpTest_Value(spec, "net=", 0);
+		s_mpTest.row = NativeMpTest_Value(spec, "row=", 0);
+		s_mpTest.dirty = NativeMpTest_Value(spec, "dirty=", 0);
+		s_mpTest.breakAt = NativeMpTest_Value(spec, "break=", 0);
+		s_mpTest.bye = NativeMpTest_Value(spec, "bye=", 0);
 		out = strstr(spec, "out=");
 		snprintf(s_mpTest.out, sizeof(s_mpTest.out), "%s", (out != NULL) ? (out + 4) : "mptest");
 		s_mpTest.out[strcspn(s_mpTest.out, ",")] = '\0';
@@ -79,6 +90,10 @@ void NativeMpTest_ConfigureFromArgs(int argc, char **argv)
 			s_mpTest.log = fopen(path, "w");
 		}
 		g_nativeTurbo = s_mpTest.turbo;
+		if (s_mpTest.net)
+		{
+			continue;
+		}
 		g_lockstep = 1;
 		g_lockstepSeed = (u32)s_mpTest.seed;
 		g_ownView = s_mpTest.view;
@@ -233,6 +248,47 @@ int NativeMpTest_BeginFrame(void)
 		SDL_Delay((u32)(SDL_GetPerformanceCounter() % 23u));
 	}
 
+	if (s_mpTest.net)
+	{
+		if (s_mpTest.close)
+		{
+			if (s_mpTest.bye)
+			{
+				NetPlay_Leave();
+			}
+			return 1;
+		}
+		if (NetPlay_InRound())
+		{
+			return 0;
+		}
+		if ((gGT->levelID == MAIN_MENU_LEVEL) && (sdata->Loading.stage == LOAD_IDLE))
+		{
+			if (++s_mpTest.menuFrames == 30 && s_mpTest.dirty)
+			{
+				gGT->numLaps = 7;
+				gGT->arcadeDifficulty = 0x140;
+				gGT->battleLifeLimit = 3;
+				gGT->battleSetup.enabledWeapons = 1;
+				gGT->gameMode2 |= CHEAT_TURBO;
+				sdata->gameProgress.unlocks[0] = 0xffffffffu;
+				data.characterIDs[0] = 6;
+				data.characterIDs[1] = 5;
+				rand();
+			}
+			if (s_mpTest.menuFrames > 60)
+			{
+				NetPlay_AutoTest();
+			}
+		}
+		else if ((sdata->frameCounter & 15) == 0)
+		{
+			pads[0].buttons[0] = (u8)~0x08;
+		}
+		Platform_InputInstallPadSnapshots(pads, PLATFORM_INPUT_PAD_COUNT);
+		return 0;
+	}
+
 	if (s_mpTest.state == 0)
 	{
 		// Boot: START skips the logos and the intro until the menu is up.
@@ -311,6 +367,99 @@ int NativeMpTest_BeginFrame(void)
 
 	Platform_InputInstallPadSnapshots(pads, PLATFORM_INPUT_PAD_COUNT);
 	return 0;
+}
+
+// One player's pad, from what this process sees: the menus by pressing X, the
+// race with the usual driver.
+void NativeMpTest_NetPad(unsigned frame, int player, struct PlatformInputPadSnapshot *pad)
+{
+	struct GameTracker *gGT = sdata->gGT;
+
+	if (!s_mpTest.net)
+	{
+		return;
+	}
+	memset(pad, 0, sizeof(*pad));
+	pad->connected = 1;
+	pad->id = 0x41;
+	pad->buttons[0] = 0xff;
+	pad->buttons[1] = 0xff;
+	memset(pad->analog, 0x80, sizeof(pad->analog));
+
+	if ((gGT->levelID == MAIN_MENU_LEVEL) || ((gGT->gameMode1 & END_OF_RACE) != 0))
+	{
+		if ((gGT->levelID == MAIN_MENU_LEVEL) && (frame < 500u))
+		{
+			if ((player == 0) && (frame >= 400u) && (frame < (400u + ((unsigned)s_mpTest.row * 20u))) && ((frame % 20u) < 2u))
+			{
+				pad->buttons[0] = (u8)~0x40; // down
+			}
+		}
+		else if (((frame + ((unsigned)player * 17u)) % 50u) < 2u)
+		{
+			pad->buttons[1] = (u8)~0x40; // cross
+		}
+	}
+	else if (sdata->Loading.stage == LOAD_IDLE)
+	{
+		s_mpTest.raceFrames = sdata->frameCounter;
+		NativeMpTest_Drive(gGT, player, pad);
+	}
+}
+
+// After the pads of a network frame are known, on every process alike.
+void NativeMpTest_NetFrame(unsigned frame)
+{
+	struct GameTracker *gGT = sdata->gGT;
+
+	if (!s_mpTest.net)
+	{
+		return;
+	}
+	if ((gGT->levelID != MAIN_MENU_LEVEL) && (sdata->Loading.stage == LOAD_IDLE) && (s_mpTest.finish > 0) && (sdata->frameCounter >= s_mpTest.finish) &&
+	    ((gGT->gameMode1 & (END_OF_RACE | BATTLE_MODE)) == 0))
+	{
+		s_mpTest.players = gGT->numPlyrCurrGame;
+		for (int i = 0; i < s_mpTest.players; i++)
+		{
+			struct Driver *d = gGT->drivers[i];
+
+			if ((d != NULL) && ((d->actionsFlagSet & ACTION_RACE_FINISHED) == 0) && (sdata->frameCounter >= (s_mpTest.finish + (i * 30))))
+			{
+				d->actionsFlagSet &= ~ACTION_BEHIND_START_LINE;
+				d->lapIndex = (u8)(gGT->numLaps - 1);
+				d->distanceToFinish_curr = 100;
+			}
+		}
+	}
+	if ((s_mpTest.breakAt > 0) && (frame == (unsigned)s_mpTest.breakAt) && (gGT->drivers[0] != NULL))
+	{
+		gGT->drivers[0]->posCurr.x += 0x100;
+		s_mpTest.breakAt = 0;
+	}
+	if ((s_mpTest.log != NULL) && ((frame % 30u) == 0))
+	{
+		u32 sums[LOCKSTEP_HASH_PARTS];
+
+		Lockstep_Hash(gGT, sums);
+		fprintf(s_mpTest.log, "%u lev%d %x pl%d laps%d", frame, gGT->levelID, (unsigned)(gGT->gameMode1 & ~GAME_MODE_VIBRATION_MASK), gGT->numPlyrCurrGame,
+		        gGT->numLaps);
+		for (int i = 0; i < LOCKSTEP_HASH_PARTS; i++)
+		{
+			fprintf(s_mpTest.log, " %08x", (unsigned)sums[i]);
+		}
+		fprintf(s_mpTest.log, "\n");
+		fflush(s_mpTest.log);
+	}
+	if ((s_mpTest.shot > 0) && (frame > 0) && ((frame % (unsigned)s_mpTest.shot) == 0))
+	{
+		s_mpTest.raceFrames = (int)frame;
+		NativeMpTest_Screenshot();
+	}
+	if (frame >= (unsigned)s_mpTest.frames)
+	{
+		s_mpTest.close = 1;
+	}
 }
 
 #else

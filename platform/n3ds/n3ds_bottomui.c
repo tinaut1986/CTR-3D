@@ -39,6 +39,7 @@
 
 #include "n3ds_backend.h"
 #include "platform/debug_items.h"
+#include "platform/native_netplay.h"
 #include "n3ds_bottomui.h"
 #include "n3ds_debuglink.h"
 #include "n3ds_dspfirm.h"
@@ -79,6 +80,7 @@ enum
 	TAB_UPDATER,
 	TAB_OPTIONS,
 	TAB_VOICES,
+	TAB_NET,
 #ifdef CTR_INTERNAL
 	TAB_DEBUG,
 #endif
@@ -376,6 +378,7 @@ static int ui_tab_list(int *ids)
 	ids[n++] = TAB_UPDATER;
 	ids[n++] = TAB_OPTIONS;
 	ids[n++] = TAB_VOICES;
+	ids[n++] = TAB_NET;
 #ifdef CTR_INTERNAL
 	ids[n++] = TAB_DEBUG;
 #endif
@@ -421,6 +424,10 @@ static void ui_tab_icon(int id, int x, int y, u16 c)
 	case TAB_VOICES: /* speaker and two sound waves */
 		R(-7, -2, 3, 5); R(-4, -3, 1, 7); R(-3, -4, 1, 9); R(-2, -5, 1, 11);
 		R(1, -2, 1, 5); R(3, -4, 1, 9); R(5, -6, 1, 13);
+		break;
+	case TAB_NET: /* two players */
+		R(-6, -6, 4, 4); R(-7, -1, 6, 7);
+		R(2, -6, 4, 4); R(1, -1, 6, 7);
 		break;
 #ifdef CTR_INTERNAL
 	default: /* bug */
@@ -1298,6 +1305,208 @@ static int ui_voices_touch(int px, int py)
 	return 0;
 }
 
+/* ------------------------------------------------------------- multiplayer --- */
+
+/* The room of native_netplay.c: one player per console. The buttons depend on
+ * the state, so what a tap does is decided from the same list that is drawn. */
+#define NET_BTN_BASE 720 /* s_pressBtn ids */
+#define NET_ROW_Y 62
+#define NET_ROW_H 26
+
+enum
+{
+	NETBTN_NONE = 0,
+	NETBTN_HOST,
+	NETBTN_SEARCH,
+	NETBTN_START,
+	NETBTN_LEAVE
+};
+
+static struct NetPlayStatus s_np; /* copied by the game thread when it changes */
+static unsigned s_npRev = ~0U;
+static int s_npConfirm = 0; /* leaving a race awaits a second tap */
+
+static void ui_net_poll(void)
+{
+	const unsigned rev = NetPlay_Revision();
+
+	if (rev != s_npRev)
+	{
+		s_npRev = rev;
+		s_npConfirm = 0;
+		NetPlay_GetStatus(&s_np);
+		s_dirty = 1;
+	}
+}
+
+static int ui_net_button(int i) /* the two buttons at the bottom */
+{
+	switch (s_np.state)
+	{
+	case NETPLAY_OFF: return (i == 0) ? NETBTN_HOST : NETBTN_SEARCH;
+	case NETPLAY_LOBBY: return (i == 1) ? NETBTN_LEAVE : ((s_np.isHost && (s_np.players >= 2)) ? NETBTN_START : NETBTN_NONE);
+	default: return (i == 1) ? NETBTN_LEAVE : NETBTN_NONE;
+	}
+}
+
+static void ui_net_btn_rect(int i, int *x, int *y, int *w, int *h)
+{
+	*x = (i == 0) ? 6 : 164;
+	*y = 200;
+	*w = 150;
+	*h = 32;
+}
+
+static void ui_net_row_rect(int i, int *x, int *y, int *w, int *h)
+{
+	*x = 6;
+	*y = NET_ROW_Y + (i * NET_ROW_H);
+	*w = 308;
+	*h = NET_ROW_H - 3;
+}
+
+static const char *ui_net_end_text(int reason)
+{
+	switch (reason)
+	{
+	case NETPLAY_END_LEFT: return TR("THE OTHER PLAYER LEFT", "EL OTRO JUGADOR HA SALIDO");
+	case NETPLAY_END_TIMEOUT: return TR("CONNECTION LOST", "SE HA PERDIDO LA CONEXION");
+	case NETPLAY_END_FULL: return TR("THAT GAME IS FULL OR ALREADY RUNNING", "LA PARTIDA ESTA LLENA O YA EN MARCHA");
+	case NETPLAY_END_VERSION: return TR("BOTH CONSOLES NEED THE SAME VERSION", "LAS CONSOLAS NECESITAN LA MISMA VERSION");
+	case NETPLAY_END_NETWORK: return TR("NO WI-FI CONNECTION", "NO HAY CONEXION WI-FI");
+	case NETPLAY_END_DESYNC: return TR("THE GAMES WENT OUT OF STEP", "LAS PARTIDAS HAN DEJADO DE COINCIDIR");
+	default: return NULL;
+	}
+}
+
+static void ui_draw_net(void)
+{
+	const char *end = ui_net_end_text(s_np.endReason);
+	char line[48];
+	int i, x, y, w, h;
+
+	ui_header(34, TR("MULTIPLAYER", "MULTIJUGADOR"), (s_np.state == NETPLAY_PLAYING) ? TR("PLAYING", "JUGANDO") : NULL);
+	switch (s_np.state)
+	{
+	case NETPLAY_OFF:
+		ui_text(6, 52, 1, COL_TEXT, TR("ONE CONSOLE FOR EACH PLAYER,", "UNA CONSOLA PARA CADA JUGADOR,"));
+		ui_text(6, 64, 1, COL_TEXT, TR("ALL ON THE SAME WI-FI (2 TO 4).", "TODAS EN LA MISMA WI-FI (DE 2 A 4)."));
+		ui_text(6, 86, 1, COL_LABEL, TR("ONE CREATES THE GAME, THE OTHERS JOIN IT.", "UNO CREA LA PARTIDA Y LOS DEMAS SE UNEN."));
+		ui_text(6, 98, 1, COL_LABEL, TR("THEN CHOOSE THE RACE IN THE GAME'S MENU.", "LUEGO SE ELIGE CARRERA EN EL MENU DEL JUEGO."));
+		break;
+	case NETPLAY_SEARCHING:
+		ui_text(6, 48, 1, COL_LABEL, (s_np.rooms > 0) ? TR("TAP A GAME TO JOIN IT", "TOCA UNA PARTIDA PARA UNIRTE") : TR("LOOKING FOR GAMES...", "BUSCANDO PARTIDAS..."));
+		for (i = 0; i < s_np.rooms; i++)
+		{
+			ui_net_row_rect(i, &x, &y, &w, &h);
+			ui_button(x, y, w, h, COL_BTN_ACT, s_pressBtn == (NET_BTN_BASE + 10 + i));
+			ui_text(x + 10, y + 8, 1, COL_TEXT, s_np.roomName[i]);
+			snprintf(line, sizeof(line), "%d/%d", s_np.roomPlayers[i], NETPLAY_MAX_PLAYERS);
+			ui_text(x + w - 10 - ui_text_w(1, line), y + 8, 1, COL_LABEL, line);
+		}
+		break;
+	case NETPLAY_JOINING:
+		ui_text(6, 48, 1, COL_LABEL, TR("CONNECTING...", "CONECTANDO..."));
+		break;
+	default:
+		if (s_np.state == NETPLAY_PLAYING)
+		{
+			snprintf(line, sizeof(line), TR("CONNECTED, %d MS", "CONECTADO, %d MS"), s_np.pingMs);
+		}
+		else
+		{
+			snprintf(line, sizeof(line), "%s", !s_np.isHost ? TR("WAITING FOR THE GAME TO START", "ESPERANDO A QUE EMPIECE LA PARTIDA")
+			                                   : (s_np.players < 2) ? TR("WAITING FOR PLAYERS...", "ESPERANDO JUGADORES...")
+			                                                        : TR("START WHEN EVERYBODY IS HERE", "EMPIEZA CUANDO ESTEN TODOS"));
+		}
+		ui_text(6, 48, 1, COL_LABEL, line);
+		for (i = 0; (i < s_np.players) && (i < NETPLAY_MAX_PLAYERS); i++)
+		{
+			ui_net_row_rect(i, &x, &y, &w, &h);
+			ui_cell(x, y, w, h, COL_PANEL, COL_EDGE);
+			snprintf(line, sizeof(line), "%d", i + 1);
+			ui_text(x + 10, y + 8, 1, COL_ACCENT, line);
+			ui_text(x + 28, y + 8, 1, COL_TEXT, s_np.name[i]);
+			if (i == s_np.self)
+			{
+				ui_text(x + w - 10 - ui_text_w(1, TR("YOU", "TU")), y + 8, 1, COL_GOOD, TR("YOU", "TU"));
+			}
+		}
+		break;
+	}
+	if (end != NULL)
+	{
+		ui_text_c(UI_W / 2, 184, 1, COL_WARN, end);
+	}
+
+	for (i = 0; i < 2; i++)
+	{
+		const int b = ui_net_button(i);
+		const char *label = "";
+
+		if (b == NETBTN_NONE)
+		{
+			continue;
+		}
+		if (b == NETBTN_HOST) label = TR("CREATE GAME", "CREAR PARTIDA");
+		if (b == NETBTN_SEARCH) label = TR("JOIN A GAME", "UNIRSE A UNA");
+		if (b == NETBTN_START) label = TR("START", "EMPEZAR");
+		if (b == NETBTN_LEAVE)
+		{
+			label = s_npConfirm ? TR("SURE? TAP AGAIN", "SEGURO? OTRA VEZ") : (s_np.state <= NETPLAY_JOINING) ? TR("CANCEL", "CANCELAR") : TR("LEAVE", "SALIR");
+		}
+		ui_net_btn_rect(i, &x, &y, &w, &h);
+		ui_button(x, y, w, h, (b == NETBTN_START) ? COL_BTN_ON : COL_BTN_ACT, s_pressBtn == (NET_BTN_BASE + i));
+		ui_text_c(x + (w / 2), y + 12, 1, ((b == NETBTN_LEAVE) && s_npConfirm) ? COL_BAD : COL_TEXT, label);
+	}
+}
+
+/* 1 if handled */
+static int ui_net_touch(int px, int py)
+{
+	int i, x, y, w, h;
+
+	for (i = 0; (s_np.state == NETPLAY_SEARCHING) && (i < s_np.rooms); i++)
+	{
+		ui_net_row_rect(i, &x, &y, &w, &h);
+		if (ui_in(px, py, x, y, w, h))
+		{
+			s_pressBtn = NET_BTN_BASE + 10 + i;
+			s_pressFrames = 8;
+			NetPlay_Join(i);
+			ui_net_poll();
+			return 1;
+		}
+	}
+	for (i = 0; i < 2; i++)
+	{
+		const int b = ui_net_button(i);
+
+		ui_net_btn_rect(i, &x, &y, &w, &h);
+		if ((b == NETBTN_NONE) || !ui_in(px, py, x, y, w, h))
+		{
+			continue;
+		}
+		s_pressBtn = NET_BTN_BASE + i;
+		s_pressFrames = 8;
+		if (b == NETBTN_HOST) NetPlay_Host();
+		if (b == NETBTN_SEARCH) NetPlay_Search();
+		if (b == NETBTN_START) NetPlay_Start();
+		if (b == NETBTN_LEAVE)
+		{
+			if ((s_np.state == NETPLAY_PLAYING) && !s_npConfirm)
+			{
+				s_npConfirm = 1;
+				return 1;
+			}
+			NetPlay_Leave();
+		}
+		ui_net_poll();
+		return 1;
+	}
+	return 0;
+}
+
 static void ui_draw_map(void)
 {
 	ui_rect(0, CONTENT_Y, UI_W, UI_H - CONTENT_Y, COL_MAPBG);
@@ -1910,6 +2119,7 @@ static void ui_draw_all(void)
 	case TAB_MAP: ui_draw_map(); break;
 	case TAB_OPTIONS: ui_draw_options(); break;
 	case TAB_VOICES: ui_draw_voices(); break;
+	case TAB_NET: ui_draw_net(); break;
 	case TAB_UPDATER: ui_draw_updater(); break;
 #ifdef CTR_INTERNAL
 	case TAB_DEBUG: ui_draw_debug(); break;
@@ -2327,6 +2537,13 @@ void N3DS_BottomUi_Touch(void)
 			return;
 		}
 		break;
+	case TAB_NET:
+		if (ui_net_touch(t.px, t.py))
+		{
+			s_dirty = 1;
+			return;
+		}
+		break;
 	case TAB_OPTIONS:
 		for (i = 0; i < OPT_COUNT; i++)
 		{
@@ -2612,6 +2829,7 @@ void N3DS_BottomUi_Frame(const struct N3DS_BottomUiGameInfo *gi)
 	}
 	N3DS_FtpPoll();
 	ui_updater_poll();
+	ui_net_poll();
 #ifdef CTR_INTERNAL
 	N3DS_DebugLinkPoll();
 #endif

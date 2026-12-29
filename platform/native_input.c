@@ -851,6 +851,27 @@ void Platform_InputUpdate(void)
 	NativeInput_WritePadBus();
 }
 
+void Platform_InputReadOwnPad(struct PlatformInputPadSnapshot *out)
+{
+	struct PlatformInputPadSnapshot saved[NATIVE_INPUT_MAX_CONTROLLERS];
+	const s32 active = s_installedSnapshotsActive;
+	s32 slot;
+
+	for (slot = 0; slot < NATIVE_INPUT_MAX_CONTROLLERS; slot++)
+	{
+		saved[slot] = s_controllers[slot].snapshot;
+	}
+	s_installedSnapshotsActive = 0;
+	Platform_InputUpdate();
+	*out = s_controllers[0].snapshot;
+	s_installedSnapshotsActive = active;
+	for (slot = 0; slot < NATIVE_INPUT_MAX_CONTROLLERS; slot++)
+	{
+		s_controllers[slot].snapshot = saved[slot];
+	}
+	NativeInput_WritePadBus();
+}
+
 int Platform_InputDebugPadMux(int op)
 {
 	if (op == 0)
@@ -1133,6 +1154,8 @@ void Platform_InputPadVibrate(int port, unsigned char *table, int len)
 		slot = physicalSlot;
 	}
 
+	/* One player per console: only its own player shakes it. */
+	slot = NetPlay_VibratePad(slot);
 	if ((slot < 0) || (slot >= NATIVE_INPUT_MAX_CONTROLLERS) || (table == NULL) || (len <= 0))
 	{
 		return;

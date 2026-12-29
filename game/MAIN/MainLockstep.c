@@ -17,6 +17,7 @@ u32 g_lockstepSeed = 1;
 
 void Lockstep_RaceStart(struct GameTracker *gGT)
 {
+	NetPlay_RaceStart();
 	if (!g_lockstep)
 	{
 		return;
@@ -28,6 +29,9 @@ void Lockstep_RaceStart(struct GameTracker *gGT)
 	sdata->advRng.state1 = 0x493583fe;
 	sdata->frameCounter = 0;
 	gGT->timer = 0;
+	// Left where the frames spent loading took them.
+	gGT->trafficLightsTimer = -960;
+	gGT->elapsedEventTime = 0;
 }
 
 int Lockstep_ElapsedMS(int measured)
@@ -54,6 +58,7 @@ void Lockstep_Hash(struct GameTracker *gGT, u32 out[LOCKSTEP_HASH_PARTS])
 {
 	u32 h = 2166136261u;
 	u32 seed = PSX_BIOS_GetRandSeed();
+	const u32 gameMode1 = gGT->gameMode1 & ~GAME_MODE_VIBRATION_MASK; // each console's own option
 	int count;
 
 	LOCKSTEP_MIX(h, seed);
@@ -63,7 +68,7 @@ void Lockstep_Hash(struct GameTracker *gGT, u32 out[LOCKSTEP_HASH_PARTS])
 	LOCKSTEP_MIX(h, gGT->timer);
 	LOCKSTEP_MIX(h, gGT->elapsedEventTime);
 	LOCKSTEP_MIX(h, gGT->trafficLightsTimer);
-	LOCKSTEP_MIX(h, gGT->gameMode1);
+	h = Lockstep_Mix(h, &gameMode1, sizeof(gameMode1));
 	out[0] = h;
 
 	h = 2166136261u;

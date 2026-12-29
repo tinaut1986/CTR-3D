@@ -410,6 +410,10 @@ u32 main(void)
 				NativePerf_BeginFrame(&perfFrameInfo);
 			}
 #endif
+#ifdef CTR_NATIVE
+			// Several consoles: the pads of all of them for this frame.
+			NetPlay_BeginFrame();
+#endif
 			GAMEPAD_ProcessAnyoneVars(gGS);
 
 			// Start new frame (ClearOTagR)
