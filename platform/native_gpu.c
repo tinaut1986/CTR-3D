@@ -4974,6 +4974,7 @@ void DrawSplit(const GPUDrawSplit *split)
 	}
 
 	NativeRenderer_SetStencilMode(split->drawPrimMode); // draw with mask 0x16
+	NativeRenderer_SetupClipMode(&split->drawenv.clip, &split->dispenv, drawOnScreen);
 
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 	/* Not into the VRAM: a texture made there needs its mask bits, and the blending shader leaves those under it. */
@@ -4988,8 +4989,6 @@ void DrawSplit(const GPUDrawSplit *split)
 #else
 	NativeGpu_SetSplitTexture(split, blendKind);
 #endif
-
-	NativeRenderer_SetupClipMode(&split->drawenv.clip, &split->dispenv, drawOnScreen);
 
 #if defined(CTR_INTERNAL) && !defined(__3DS__)
 	if (!drawOnScreen)
@@ -5016,7 +5015,7 @@ void DrawSplit(const GPUDrawSplit *split)
 		if (g_dbg_stPass1 && (texels & NATIVE_TEXELS_PLAIN))
 		{
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
-			NativeGpu_SetSplitTexture(split, (texels == NATIVE_TEXELS_PLAIN) ? NATIVE_SHADER_SOLID : NATIVE_SHADER_ANY);
+			NativeGpu_SetSplitTexture(split, (texels == NATIVE_TEXELS_PLAIN) ? NATIVE_SHADER_SOLID : blendKind);
 #endif
 			NativeRenderer_SetBlendMode(BM_NONE);
 			NativeRenderer_SetPSXTextureSemiTransPass(1);
@@ -5038,12 +5037,15 @@ void DrawSplit(const GPUDrawSplit *split)
 	else
 	{
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
-		NativeGpu_SetSplitTexture(split, (split->blendMode != BM_NONE) ? blendKind : ((texels & NATIVE_TEXELS_CLEAR) ? NATIVE_SHADER_ANY : NATIVE_SHADER_SOLID));
+		NativeGpu_SetSplitTexture(split, ((split->blendMode != BM_NONE) || (texels & NATIVE_TEXELS_CLEAR)) ? blendKind : NATIVE_SHADER_SOLID);
 #endif
 		NativeRenderer_SetBlendMode(split->blendMode);
 		NativeRenderer_SetPSXTextureSemiTransPass(0);
 		NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);
 	}
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	NativeRenderer_SetShaderKind(NATIVE_SHADER_ANY);
+#endif
 
 	if (split->debugText)
 	{
@@ -5208,6 +5210,7 @@ void DrawAllSplits()
 		if ((s_gpu.splits[i].numVerts > 0) && s_gpu.splits[i].drawenv.dfe)
 		{
 			extern void NativeGlTrack_DrawOpaque(void);
+			extern void NativeGlTrack_DrawMixed(void);
 			extern void NativeGlTrack_DrawBlended(void);
 			const u16 depth = s_gpu.vertexBuffer[s_gpu.splits[i].startVertex].emitOrdinal;
 			const DRAWENV drawenv = activeDrawEnv;
@@ -5216,6 +5219,10 @@ void DrawAllSplits()
 			activeDrawEnv = s_gpu.splits[i].drawenv;
 			activeDispEnv = s_gpu.splits[i].dispenv;
 			NativeGlTrack_DrawOpaque();
+			if (depth > 1)
+			{
+				NativeGlTrack_DrawMixed();
+			}
 			if ((depth >= PKTDEPTH_UI_BASE) || ((s_gpu.splits[i].blendMode != BM_NONE) && (depth > 1)))
 			{
 				NativeGlTrack_DrawBlended();
@@ -5226,6 +5233,13 @@ void DrawAllSplits()
 #endif
 		DrawSplit(&s_gpu.splits[i]);
 	}
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	{
+		extern void NativeGlTrack_DrawMixed(void);
+
+		NativeGlTrack_DrawMixed(); /* nothing but the sky came after the track */
+	}
+#endif
 
 	ClearSplits();
 

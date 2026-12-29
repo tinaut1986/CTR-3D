@@ -51,7 +51,7 @@ global_variable struct
 	u8 *animated; /* by vertex: its texture changes, so nothing is known of its texels */
 	u8 *triKey;   /* by triangle of s_trackMesh.indices */
 	int spansStale;
-	int opaquePending, blendPending; /* still to draw in this walk */
+	int opaquePending, mixedPending, blendPending; /* still to draw in this walk */
 	int modelsPending;               /* with see-through faces */
 } s_glTrack;
 
@@ -478,6 +478,7 @@ internal int GlTrack_Prepare(void)
 void NativeGlTrack_BeginWalk(void)
 {
 	s_glTrack.opaquePending = 1;
+	s_glTrack.mixedPending = 0;
 	s_glTrack.blendPending = 0;
 }
 
@@ -510,9 +511,16 @@ void NativeGlTrack_DrawOpaque(void)
 	{
 		const int blended = GlTrack_Blend(key) != TRACK_ABR_OPAQUE;
 
-		if (!blended || (key >= GLTRACK_MIXED))
+		if (key <= GLTRACK_UNTEXTURED)
 		{
-			GlTrack_Draw(key, blended ? 1 : 0);
+			if (!blended)
+			{
+				GlTrack_Draw(key, 0);
+			}
+		}
+		else
+		{
+			s_glTrack.mixedPending |= s_glTrack.keyCount[key] != 0;
 		}
 		s_glTrack.blendPending |= blended && (s_glTrack.keyCount[key] != 0);
 	}
@@ -523,6 +531,30 @@ void NativeGlTrack_DrawOpaque(void)
 	}
 	GlTrack_Unbind();
 	NativePerf_EndScope(NATIVE_PERF_BUCKET_NATIVE_TRACK_DRAW);
+}
+
+/*
+ * The opaque texels of its faces with see-through ones. After the sky: where a face discards, the Vita's GPU has to paint
+ * all it has so far, and what comes later over the same place is painted twice.
+ */
+void NativeGlTrack_DrawMixed(void)
+{
+	int key;
+
+	if (!s_glTrack.mixedPending)
+	{
+		return;
+	}
+	s_glTrack.mixedPending = 0;
+	NativeRenderer_UseTrackShaders(1);
+	GlTrack_Bind();
+	NativeRenderer_SetStencilMode(0);
+	NativeRenderer_SetupClipMode(&activeDrawEnv.clip, &activeDispEnv, 1);
+	for (key = GLTRACK_MIXED; key < GLTRACK_KEYS; key++)
+	{
+		GlTrack_Draw(key, (GlTrack_Blend(key) != TRACK_ABR_OPAQUE) ? 1 : 0);
+	}
+	GlTrack_Unbind();
 }
 
 /* Its water, falls and glass, and the models': over the sky, under the first see-through packet. Once per walk. */

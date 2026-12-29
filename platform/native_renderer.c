@@ -630,6 +630,13 @@ global_variable GLint s_psxBlendLoc;
 	"		return color;\n"                                           \
 	"	}\n"
 
+// The Vita has no bilinear filtering: the test alone is a tenth of a frame of its GPU.
+#ifdef __vita__
+#define GPU_PICK_SAMPLER ""
+#else
+#define GPU_PICK_SAMPLER "(bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : "
+#endif
+
 #define GPU_FRAGMENT_SAMPLE_SHADER(bit)                                                                                                               \
 	GPU_FETCH_VRAM_FUNC                                                                                                                               \
 	GPU_SAMPLE_TEXTURE_##bit##BIT_FUNC                                                                                                                \
@@ -687,7 +694,7 @@ global_variable GLint s_psxBlendLoc;
 	    "		return t;\n"                                                                                                                               \
 	    "	}\n"                                                                                                                                        \
 	    "	void main() {\n"                                                                                                                            \
-	    "		vec4 color = (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"                         \
+	    "		vec4 color = " GPU_PICK_SAMPLER "nearestTextureSample(v_texcoord.xy);\n"                                                                       \
 	    "		" FRAG_OUT " = dither(color * v_color);\n"                                                                                                    \
 	    "		" FRAG_OUT ".a = (psxDrawMaskSet != 0 || (psxTextureOutputStp != 0 && sampledStp >= 0.5)) ? 1.0 : 0.0;\n"                                     \
 	    "	}\n"
@@ -2796,13 +2803,13 @@ void NativeRenderer_SetStencilMode(int drawPrim)
 void NativeRenderer_SetBlendMode(BlendMode blendMode)
 {
 	local_persist int s_previousInShader;
-	const int inShader = (s_shaderKind == NATIVE_SHADER_BLEND) && (blendMode != BM_NONE);
+	const int inShader = s_shaderKind == NATIVE_SHADER_BLEND;
 
 	if (inShader)
 	{
 		const float weight = (blendMode == BM_AVERAGE) ? 0.5f : ((blendMode == BM_ADD_QUATER_SOURCE) ? 0.25f : 1.0f);
 
-		glUniform2f(s_psxBlendLoc, weight, (blendMode == BM_AVERAGE) ? 0.5f : 0.0f);
+		glUniform2f(s_psxBlendLoc, weight, (blendMode == BM_NONE) ? 1.0f : ((blendMode == BM_AVERAGE) ? 0.5f : 0.0f));
 	}
 	if ((s_previousBlendMode == blendMode) && (s_previousInShader == inShader))
 	{
@@ -2811,23 +2818,29 @@ void NativeRenderer_SetBlendMode(BlendMode blendMode)
 
 	if (blendMode != BM_NONE)
 	{
-		if (s_previousBlendMode == BM_NONE)
-		{
 #ifndef __vita__
-			glBlendColor(0.25f, 0.25f, 0.25f, 0.5f);
+		glBlendColor(0.25f, 0.25f, 0.25f, 0.5f);
 #endif
-			glEnable(GL_BLEND);
-		}
+		glEnable(GL_BLEND);
 
 		NativeRenderer_EnableDepth(0);
 	}
 
+	if (inShader)
+	{
+		glEnable(GL_BLEND);
+	}
+	else if (s_previousInShader && (blendMode == BM_NONE))
+	{
+		glDisable(GL_BLEND);
+	}
 	s_previousInShader = inShader;
 	if (inShader)
 	{
+		NativeRenderer_EnableDepth(blendMode == BM_NONE);
 		// The factors are in the colour. The mask bit under it stays.
 		glBlendEquationSeparate((blendMode == BM_SUBTRACT) ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD, GL_FUNC_ADD);
-		glBlendFuncSeparate(GL_ONE, (blendMode == BM_AVERAGE) ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE, GL_ZERO, GL_ONE);
+		glBlendFuncSeparate(GL_ONE, ((blendMode == BM_AVERAGE) || (blendMode == BM_NONE)) ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE, GL_ZERO, GL_ONE);
 		s_previousBlendMode = blendMode;
 		return;
 	}

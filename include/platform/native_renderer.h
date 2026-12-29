@@ -26,7 +26,7 @@ int NativeRenderer_TexelKindsNow(int tpage, int clut, int u0, int v0, int u1, in
 // `discard` alone is two thirds of a frame on the Vita's GPU: only the first kind has it.
 #define NATIVE_SHADER_ANY   0
 #define NATIVE_SHADER_SOLID 1 // no texel of the picture is left out
-#define NATIVE_SHADER_BLEND 2 // for a blend mode other than BM_NONE
+#define NATIVE_SHADER_BLEND 2 // what is left out blends as nothing; its depth is written, if any is
 void NativeRenderer_SetShaderKind(int kind);
 void NativeRenderer_PresentVRAMDisplay(void);
 void NativeRenderer_PresentVRAMRect(int x, int y, int w, int h);
