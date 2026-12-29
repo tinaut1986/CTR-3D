@@ -329,6 +329,53 @@ int NativeModelGate_Line(const struct NativeModelGate *g, u32 xy0, u32 z0, u32 x
 	return 1;
 }
 
+int g_dbg_starFast = 1;
+
+int NativeModelGate_Stars(const struct NativeModelGate *g, const struct NativeModelGateStar *stars, int count, u32 *prim)
+{
+	const struct NativeModelGateStar *s = stars, *end = stars + count;
+	const s32 r11 = g->r11, r12 = g->r12, r13 = g->r13, r21 = g->r21, r22 = g->r22, r23 = g->r23, r31 = g->r31, r32 = g->r32, r33 = g->r33;
+	int written = 0;
+
+	for (; s < end; s++)
+	{
+		/* A star is a direction of length ~4096 and the entries are s16, so the
+		 * sums fit in 32 bits. */
+		s32 ir1, ir2, sz = ((r31 * s->x) + (r32 * s->y) + (r33 * s->z)) >> 12;
+		s32 sx, sy;
+		u32 q;
+
+		if ((u32)sz > 0xffffu)
+		{
+			continue; /* FLAG bit 18: behind the camera */
+		}
+		ir1 = ((r11 * s->x) + (r12 * s->y) + (r13 * s->z)) >> 12;
+		ir1 = (ir1 > 0x7fff) ? 0x7fff : (ir1 < -0x8000) ? -0x8000 : ir1;
+		ir2 = ((r21 * s->x) + (r22 * s->y) + (r23 * s->z)) >> 12;
+		ir2 = (ir2 > 0x7fff) ? 0x7fff : (ir2 < -0x8000) ? -0x8000 : ir2;
+		q = gte_divide(g->h, (u16)sz);
+		q = (q > 0x1ffffu) ? 0x1ffffu : q;
+		sx = (s32)(((s64)g->ofx + ((s64)ir1 * (s64)q)) >> 16);
+		/* RenderStars_IsVisible: x < 0x200 and y < 0xd9, plus the row its borrow
+		 * lets through. It keeps every negative coordinate too; those are drawn
+		 * only this far out, for whatever a stereo shift may bring in. */
+		if ((u32)(sx + NATIVE_STAR_MARGIN) >= (0x200u + NATIVE_STAR_MARGIN))
+		{
+			continue;
+		}
+		sy = (s32)(((s64)g->ofy + ((s64)ir2 * (s64)q)) >> 16);
+		if ((u32)(sy + NATIVE_STAR_MARGIN) >= (0xd9u + (sx >= 0) + NATIVE_STAR_MARGIN))
+		{
+			continue;
+		}
+		prim[1] = 0x68000000u | ((u32)s->grey * 0x010101u);
+		prim[2] = ((u32)sy << 16) | ((u32)sx & 0xffffu);
+		prim += 3;
+		written++;
+	}
+	return written;
+}
+
 void NativeModelGate_LineStore(const struct NativeModelGateLine *line)
 {
 #if CTR_NATIVE_GTE_CAPTURE

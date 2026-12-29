@@ -7140,6 +7140,14 @@ unsigned int N3DS_ReadButtons(void)
 					g_dbg_g4Check ^= 1;
 					N3DS_DebugLog(g_dbg_g4Check ? "[CTR-3DS] flag quad check: ON" : "[CTR-3DS] flag quad check: off");
 				}
+				else if (strncmp(word, "starfast", 8) == 0)
+				{
+					/* The kept star table and the walk's star run (RenderStars.c). */
+					extern int g_dbg_starFast;
+
+					g_dbg_starFast ^= 1;
+					N3DS_DebugLog(g_dbg_starFast ? "[CTR-3DS] fast stars: ON" : "[CTR-3DS] fast stars: off");
+				}
 				else if (strncmp(word, "linerun", 7) == 0)
 				{
 					/* The walk's LINE_G2 run and the renderer's blended
