@@ -64,7 +64,7 @@ global_variable const struct mesh_info *s_leafKeepMesh;
  * Walk one DrawLevelOvr1PRenderListSlot's linked list of visible BSP leaves, appending every one
  * with a resident mesh range to dst->leafSlot.
  *
- * bspIndex recovery: a node's offset from bspListBase (gGT->visMem1->bspList[0]) IS its bspIndex
+ * bspIndex recovery: a node's offset from bspListBase (gGT->visMem1->bspList[view]) IS its bspIndex
  * (RenderLists_LinkBsp links nodes at that offset).
  *
  * Iteration cap: bounded to nodeCap (the level's own BSP node count), not a fixed constant --
@@ -576,7 +576,8 @@ void NativeTrackFrame_Record(struct GameTracker *gGT, struct mesh_info *mesh, st
 	if ((g_dbg_trackRender != 0) && (gGT != NULL) && (mesh != NULL) && (renderList != NULL) && (pushBuffer != NULL) && (gGT->visMem1 != NULL) &&
 	    NativeTrackMesh_IsBuiltFor(mesh))
 	{
-		const struct VisMemBspListNode *bspListBase = gGT->visMem1->bspList[0];
+		const int view = OwnView_Index(); /* whose lists the traversal used */
+		const struct VisMemBspListNode *bspListBase = gGT->visMem1->bspList[view];
 		/* Actual per-level ceiling for the walk cap below -- see
 		 * NativeTrackFrame_WalkList's comment on why this replaces a fixed
 		 * constant copied from the OT walk. */
@@ -606,7 +607,7 @@ void NativeTrackFrame_Record(struct GameTracker *gGT, struct mesh_info *mesh, st
 		/* visFaceList (design 4.2/12): recorded now so step 2
 		 * doesn't have to reopen this struct/protocol later. RECORD ONLY --
 		 * see the struct comment on why nothing may dereference this yet. */
-		dst->visFaceList = gGT->visMem1->visFaceList[0];
+		dst->visFaceList = gGT->visMem1->visFaceList[view];
 
 		/* Five subdivided/water slots, then FULL_DYNAMIC separately -- same
 		 * shape as struct DrawLevelOvr1PRenderList (include/namespace_DrawLevel.h). */
