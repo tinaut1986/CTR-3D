@@ -393,6 +393,7 @@ struct NativeAudioOutput
 	int lastReportedOverflowFrames;
 	int callbackMaxRequestFrames;
 	int lastReportedCallbackMaxRequestFrames;
+	u64 mixTicks, mixWorstTicks, mixLate, mixFrames; /* in the callback; late = a mix slower than its sound */
 #endif
 };
 
@@ -936,8 +937,12 @@ internal int NativeAudio_ReverbWrapIndex(int index, int sizeSamples)
 		return 0;
 	}
 
-	index %= sizeSamples;
-	if (index < 0)
+	/* Never more than a few times the size away; a CPU without a divide instruction feels the remainder. */
+	while (index >= sizeSamples)
+	{
+		index -= sizeSamples;
+	}
+	while (index < 0)
 	{
 		index += sizeSamples;
 	}
@@ -990,19 +995,24 @@ internal int NativeAudio_ReverbMul(int sample, s16 volume)
 	return (int)(((s64)sample * (int)volume) / 0x8000);
 }
 
+/* The filter is symmetric and every other coefficient but the middle one is 0. The sum fits: |coefficients| * 32768 < 2^31. */
 internal int NativeAudio_ReverbFirApply(const s16 *history, s32 cursor)
 {
-	s64 sum = 0;
+	s16 window[NATIVE_AUDIO_REVERB_FIR_TAPS];
+	const int last = NATIVE_AUDIO_REVERB_FIR_TAPS - 1;
+	int sum;
 	int i;
 
-	for (i = 0; i < NATIVE_AUDIO_REVERB_FIR_TAPS; i++)
-	{
-		int index = (cursor + i) % NATIVE_AUDIO_REVERB_FIR_TAPS;
+	memcpy(window, &history[cursor], (size_t)(NATIVE_AUDIO_REVERB_FIR_TAPS - cursor) * sizeof(s16));
+	memcpy(&window[NATIVE_AUDIO_REVERB_FIR_TAPS - cursor], history, (size_t)cursor * sizeof(s16));
 
-		sum += (s64)s_reverbFirCoeffs[i] * history[index];
+	sum = s_reverbFirCoeffs[last / 2] * window[last / 2];
+	for (i = 0; i < (last / 2); i += 2)
+	{
+		sum += s_reverbFirCoeffs[i] * (window[i] + window[last - i]);
 	}
 
-	return NativeAudio_Clamp16((int)(sum / 0x8000));
+	return NativeAudio_Clamp16(sum / 0x8000);
 }
 
 internal int NativeAudio_ReverbFirApplyUpsampled(const s16 *history, s32 cursor)
@@ -5392,7 +5402,6 @@ internal int NativeAudio_XARingReadSampleNoLock(struct NativeAudioXaStream *stre
 	return stream->ringPcm[((size_t)slot * NATIVE_AUDIO_XA_SECTOR_FRAMES + (size_t)frameInSector) * NATIVE_AUDIO_CHANNELS + (size_t)channel];
 }
 
-#if defined(__3DS__)
 /*
  * Bulk sibling of the per-sample reader above: copies a contiguous span of
  * decoded stereo frames straight out of the ring, under the same residency
@@ -5410,8 +5419,8 @@ internal int NativeAudio_XARingReadSampleNoLock(struct NativeAudioXaStream *stre
  * happens once per sector the span touches -- one or two per parcel -- and
  * the samples move by memcpy.
  *
- * 3DS-only on purpose: PC keeps the per-sample resampler and stays
- * byte-identical (the mixer golden test gates that).
+ * The other platforms' block mixer (NativeAudio_BlockXA) reads through it too;
+ * the mixer golden test holds it to the per-sample resampler's bytes.
  */
 internal void NativeAudio_XARingCopySpanNoLock(struct NativeAudioXaStream *stream, s16 *dst, u64 frameIndex, int frameCount)
 {
@@ -5460,7 +5469,6 @@ internal void NativeAudio_XARingCopySpanNoLock(struct NativeAudioXaStream *strea
 		remaining -= chunk;
 	}
 }
-#endif
 
 internal int NativeAudio_XAStreamAheadCountNoLock(const struct NativeAudioXaStream *stream)
 {
@@ -5995,6 +6003,9 @@ internal void SDLCALL NativeAudio_StreamCallback(void *userdata, SDL_AudioStream
 
 	framesNeeded = (additional_amount + frameBytes - 1) / frameBytes;
 #ifdef CTR_INTERNAL
+	const int framesAsked = framesNeeded;
+	const u64 mixStart = SDL_GetPerformanceCounter();
+
 	if (framesNeeded > s_audio.output.callbackMaxRequestFrames)
 	{
 		s_audio.output.callbackMaxRequestFrames = framesNeeded;
@@ -6034,7 +6045,34 @@ internal void SDLCALL NativeAudio_StreamCallback(void *userdata, SDL_AudioStream
 
 		framesNeeded -= chunkFrames;
 	}
+#ifdef CTR_INTERNAL
+	const u64 mixTicks = SDL_GetPerformanceCounter() - mixStart;
+
+	s_audio.output.mixTicks += mixTicks;
+	s_audio.output.mixFrames += (u64)framesAsked;
+	s_audio.output.mixWorstTicks = (mixTicks > s_audio.output.mixWorstTicks) ? mixTicks : s_audio.output.mixWorstTicks;
+	s_audio.output.mixLate += (mixTicks * NATIVE_AUDIO_SAMPLE_RATE) > ((u64)framesAsked * SDL_GetPerformanceFrequency());
+#endif
 }
+
+#ifdef CTR_INTERNAL
+/* Since the last call: sound mixed (ms), what it took, the longest mix and how many took longer than they sound. */
+void NativeAudio_TakeMixStats(int *soundMs, int *mixMs, int *worstUs, int *late)
+{
+	const u64 freq = SDL_GetPerformanceFrequency();
+
+	NativeAudio_LockOutput();
+	*soundMs = (int)((s_audio.output.mixFrames * 1000u) / NATIVE_AUDIO_SAMPLE_RATE);
+	*mixMs = (int)((s_audio.output.mixTicks * 1000u) / freq);
+	*worstUs = (int)((s_audio.output.mixWorstTicks * 1000000u) / freq);
+	*late = (int)s_audio.output.mixLate;
+	s_audio.output.mixFrames = 0;
+	s_audio.output.mixTicks = 0;
+	s_audio.output.mixWorstTicks = 0;
+	s_audio.output.mixLate = 0;
+	NativeAudio_UnlockOutput();
+}
+#endif
 
 void NativeAudio_ClearOutputQueue(void)
 {
@@ -6720,6 +6758,263 @@ internal void NativeAudio_LifecycleVBlankNoLock(int frames, int maxBatch)
 	}
 }
 
+#if !defined(__3DS__)
+/*
+ * ========================================================== block mixer ===
+ *
+ * What NativeAudio_MixFrame does for one sample, for a run of them: a voice at a time, from one envelope or position
+ * event to the next (the same events as the lifecycle path above), so that volumes and envelope are worked out once per
+ * run. The Vita's CPU could not mix a race in real time a sample at a time. The sound is the same to the bit:
+ * --audio-golden checks it.
+ */
+#define NATIVE_AUDIO_BLOCK_FRAMES 256
+
+global_variable b32 s_mixPerSample; /* the self-test's reference */
+
+struct NativeAudioBlock
+{
+	int left[NATIVE_AUDIO_BLOCK_FRAMES], right[NATIVE_AUDIO_BLOCK_FRAMES];
+	int sendLeft[NATIVE_AUDIO_BLOCK_FRAMES], sendRight[NATIVE_AUDIO_BLOCK_FRAMES];
+};
+
+internal void NativeAudio_BlockVoiceRun(const struct NativeAudioVoice *voice, struct NativeAudioBlock *block, int first, int count, u32 stepFp)
+{
+	const int volumeLeft = NativeAudio_VolumeScale(voice->attr.volume.left);
+	const int volumeRight = NativeAudio_VolumeScale(voice->attr.volume.right);
+	const int scaleLeft = volumeLeft * NativeAudio_VolumeScale(s_audio.masterVolumeLeft);
+	const int scaleRight = volumeRight * NativeAudio_VolumeScale(s_audio.masterVolumeRight);
+	const int level = voice->adsrLevel;
+	const b32 inLoop = voice->looped && voice->loopEnabled && (voice->loopEnd > voice->loopStart);
+	const int highest = inLoop ? voice->loopEnd : voice->sampleCount;
+	const int lowest = inLoop ? voice->loopStart + 3 : 3;
+	struct NativeAudioVoice at = *voice;
+	int i;
+
+	if ((level == 0) || ((volumeLeft | volumeRight) == 0))
+	{
+		return;
+	}
+	for (i = first; i < (first + count); i++, at.positionFp += stepFp)
+	{
+		const int index = (int)(at.positionFp >> NATIVE_AUDIO_FP_SHIFT);
+		int sample;
+
+		if ((index >= lowest) && (index < highest) && (index < voice->sampleCount))
+		{
+			/* No loop point among the four. */
+			const int gauss = (int)((at.positionFp >> NATIVE_AUDIO_GAUSS_INDEX_SHIFT) & 0xff);
+			const s16 *pcm = &voice->pcm[index];
+
+			sample = (s_gaussTable[0xff - gauss] * pcm[-3]) >> 15;
+			sample += (s_gaussTable[0x1ff - gauss] * pcm[-2]) >> 15;
+			sample += (s_gaussTable[0x100 + gauss] * pcm[-1]) >> 15;
+			sample += (s_gaussTable[gauss] * pcm[0]) >> 15;
+			sample = NativeAudio_Clamp16(sample);
+		}
+		else
+		{
+			sample = NativeAudio_InterpolateVoiceSample(&at);
+		}
+		if (level < NATIVE_AUDIO_ADSR_MAX)
+		{
+			/* 16 bits * 16 bits */
+			sample = (level < 0) ? NativeAudio_Clamp16((sample * level) / 0x8000) : ((sample * level) / NATIVE_AUDIO_ADSR_MAX);
+		}
+		block->left[i] += (int)(((s64)sample * scaleLeft) / (NATIVE_AUDIO_DIRECT_VOL_MAX * NATIVE_AUDIO_DIRECT_VOL_MAX));
+		block->right[i] += (int)(((s64)sample * scaleRight) / (NATIVE_AUDIO_DIRECT_VOL_MAX * NATIVE_AUDIO_DIRECT_VOL_MAX));
+		if (voice->reverb)
+		{
+			block->sendLeft[i] += (sample * volumeLeft) / NATIVE_AUDIO_DIRECT_VOL_MAX;
+			block->sendRight[i] += (sample * volumeRight) / NATIVE_AUDIO_DIRECT_VOL_MAX;
+		}
+	}
+}
+
+internal void NativeAudio_BlockVoice(struct NativeAudioVoice *voice, struct NativeAudioBlock *block, int frames, int *voiceStopped)
+{
+	int done = 0;
+
+	while (done < frames)
+	{
+		u32 stepFp;
+		u32 increment;
+		int run;
+
+		if (voice->active && (!NativeAudio_VoiceHasSample(voice) || voice->sampleDirty))
+		{
+			NativePerf_BeginScope(NATIVE_PERF_BUCKET_AUDIO_VOICE_START);
+			if (!NativeAudio_UpdateVoiceSample(voice))
+			{
+				*voiceStopped = 1;
+			}
+			NativePerf_EndScope(NATIVE_PERF_BUCKET_AUDIO_VOICE_START);
+		}
+		if (!voice->active || !NativeAudio_VoiceHasSample(voice) || (voice->sampleCount <= 0) || (voice->adsrPhase == NATIVE_AUDIO_ADSR_OFF))
+		{
+			return;
+		}
+		if (voice->attr.pitch == 0)
+		{
+			/* Silent, and stays where it is: only the envelope goes on. */
+			NativeAudio_LifecycleAdvanceVoice(voice, frames - done, frames - done, voiceStopped);
+			return;
+		}
+		if ((voice->positionFp >> NATIVE_AUDIO_FP_SHIFT) >= (u64)voice->sampleCount)
+		{
+			if (!voice->loopEnabled || (voice->loopEnd <= voice->loopStart))
+			{
+				NativeAudio_AdsrForceOff(voice);
+				*voiceStopped = 1;
+				return;
+			}
+			NativeAudio_WrapVoiceLoop(voice);
+		}
+
+		stepFp = ((u32)voice->attr.pitch << NATIVE_AUDIO_FP_SHIFT) / 0x1000u;
+		run = NativeAudio_AdsrIdleSamples(voice, frames - done, &increment);
+		run = (run > 0) ? NativeAudio_LifecycleClampToPositionEvent(voice, stepFp, run) : 0;
+		if (run > 0)
+		{
+			NativeAudio_BlockVoiceRun(voice, block, done, run, stepFp);
+			voice->adsrCounter += (u32)run * increment;
+			voice->positionFp += (u64)run * stepFp;
+			done += run;
+			continue;
+		}
+
+		NativeAudio_BlockVoiceRun(voice, block, done, 1, stepFp);
+		NativeAudio_AdsrAdvance(voice);
+		if (!voice->active || (voice->adsrPhase == NATIVE_AUDIO_ADSR_OFF))
+		{
+			*voiceStopped = 1;
+		}
+		voice->positionFp += stepFp;
+		if (voice->loopEnabled && ((voice->positionFp >> NATIVE_AUDIO_FP_SHIFT) >= (u64)voice->loopEnd))
+		{
+			NativeAudio_WrapVoiceLoop(voice);
+		}
+		done++;
+	}
+}
+
+/* Seven output frames for every six of 37.8 kHz, 29 taps each (18.9 kHz: every source frame twice). */
+internal void NativeAudio_BlockXAResample(int (*out)[NATIVE_AUDIO_CHANNELS], int frames)
+{
+	s16 source[(NATIVE_AUDIO_XA_ZIGZAG_TAPS + ((NATIVE_AUDIO_BLOCK_FRAMES / NATIVE_AUDIO_XA_ZIGZAG_PHASES) + 2) * NATIVE_AUDIO_XA_ZIGZAG_INPUTS) *
+	           NATIVE_AUDIO_CHANNELS];
+	const int half = (s_audio.xa.sampleRate == XA_SAMPLE_RATE_18900) ? 1 : 0;
+	const u64 group = s_audio.xa.outputFrame / NATIVE_AUDIO_XA_ZIGZAG_PHASES;
+	int phase = (int)(s_audio.xa.outputFrame - (group * NATIVE_AUDIO_XA_ZIGZAG_PHASES));
+	/* 37.8 kHz frames: the first and the one after the last that any tap reads. */
+	const s64 first = (s64)((group + 1) * NATIVE_AUDIO_XA_ZIGZAG_INPUTS) - NATIVE_AUDIO_XA_ZIGZAG_TAPS;
+	const s64 end = (s64)((group + 1 + (u64)((phase + frames - 1) / NATIVE_AUDIO_XA_ZIGZAG_PHASES)) * NATIVE_AUDIO_XA_ZIGZAG_INPUTS);
+	const s64 sourceFirst = (first < 0) ? 0 : (first >> half);
+	int at = NATIVE_AUDIO_XA_ZIGZAG_TAPS; /* `p` of NativeAudio_ZigZagInterpolateXASampleNoLock, from `first` */
+
+	NativeAudio_XARingCopySpanNoLock(&s_audio.xaStream, source, (u64)sourceFirst, (int)(((end - 1) >> half) - sourceFirst) + 1);
+	for (int i = 0; i < frames; i++)
+	{
+		int left = 0, right = 0;
+
+		for (int tap = 0; tap < NATIVE_AUDIO_XA_ZIGZAG_TAPS; tap++)
+		{
+			const s64 frame = first + at - (tap + 1);
+
+			if (frame >= 0)
+			{
+				const s16 *sample = &source[((int)((frame >> half) - sourceFirst)) * NATIVE_AUDIO_CHANNELS];
+				const int weight = s_xaZigZagTable[tap][phase];
+
+				left += (sample[0] * weight) >> 15;
+				right += (sample[1] * weight) >> 15;
+			}
+		}
+		out[i][0] = NativeAudio_Clamp16(left);
+		out[i][1] = NativeAudio_Clamp16(right);
+		if (++phase == NATIVE_AUDIO_XA_ZIGZAG_PHASES)
+		{
+			phase = 0;
+			at += NATIVE_AUDIO_XA_ZIGZAG_INPUTS;
+		}
+	}
+}
+
+internal void NativeAudio_BlockXA(struct NativeAudioBlock *block, int frames)
+{
+	int samples[NATIVE_AUDIO_BLOCK_FRAMES][NATIVE_AUDIO_CHANNELS];
+	const u64 outputFrameCount = s_audio.xa.active ? NativeAudio_GetXAOutputFrameCount(s_audio.xa.frameCount, s_audio.xa.sampleRate) : 0;
+
+	if ((outputFrameCount == 0) || (s_audio.xa.outputFrame >= outputFrameCount))
+	{
+		s_audio.xa.active = 0;
+		return;
+	}
+	if ((u64)frames > (outputFrameCount - s_audio.xa.outputFrame))
+	{
+		frames = (int)(outputFrameCount - s_audio.xa.outputFrame);
+	}
+
+	if ((s_audio.xa.sampleRate == XA_SAMPLE_RATE_37800) || (s_audio.xa.sampleRate == XA_SAMPLE_RATE_18900))
+	{
+		if (s_audio.cdMixEnabled)
+		{
+			NativeAudio_BlockXAResample(samples, frames);
+		}
+		s_audio.xa.outputFrame += (u64)(frames - 1);
+		NativeAudio_AdvanceXAOutputFrameNoLock();
+	}
+	else
+	{
+		for (int i = 0; i < frames; i++)
+		{
+			samples[i][0] = s_audio.cdMixEnabled ? NativeAudio_GetXAMixSampleNoLock(0) : 0;
+			samples[i][1] = s_audio.cdMixEnabled ? NativeAudio_GetXAMixSampleNoLock(1) : 0;
+			NativeAudio_AdvanceXAOutputFrameNoLock();
+		}
+	}
+	for (int i = 0; s_audio.cdMixEnabled && (i < frames); i++)
+	{
+		block->left[i] += NativeAudio_ApplyVolume(samples[i][0], s_audio.xa.volumeLeft, s_audio.masterVolumeLeft);
+		block->right[i] += NativeAudio_ApplyVolume(samples[i][1], s_audio.xa.volumeRight, s_audio.masterVolumeRight);
+		if (s_audio.cdReverbEnabled)
+		{
+			block->sendLeft[i] += NativeAudio_ApplyMasterVolume(samples[i][0], s_audio.xa.volumeLeft);
+			block->sendRight[i] += NativeAudio_ApplyMasterVolume(samples[i][1], s_audio.xa.volumeRight);
+		}
+	}
+}
+
+internal void NativeAudio_MixBlock(s16 *out, int frames)
+{
+	struct NativeAudioBlock block;
+	int voiceStopped = 0;
+	int i;
+
+	memset(&block, 0, sizeof(block));
+	NativeAudio_BlockXA(&block, frames);
+	if (!s_audio.muted)
+	{
+		for (i = 0; i < NATIVE_AUDIO_SPU_VOICE_COUNT; i++)
+		{
+			NativeAudio_BlockVoice(&s_audio.voices[i], &block, frames, &voiceStopped);
+		}
+		if (voiceStopped)
+		{
+			NativeAudio_ReclaimVoicePcmArenaIfIdleNoLock();
+		}
+	}
+	for (i = 0; i < frames; i++)
+	{
+		int wetLeft, wetRight;
+
+		NativeAudio_ReverbProcessNoLock(block.sendLeft[i], block.sendRight[i], &wetLeft, &wetRight);
+		out[i * NATIVE_AUDIO_CHANNELS] = (s16)NativeAudio_Clamp16(block.left[i] + NativeAudio_ApplyMasterVolume(wetLeft, s_audio.masterVolumeLeft));
+		out[(i * NATIVE_AUDIO_CHANNELS) + 1] =
+		    (s16)NativeAudio_Clamp16(block.right[i] + NativeAudio_ApplyMasterVolume(wetRight, s_audio.masterVolumeRight));
+	}
+}
+#endif
+
 internal int NativeAudio_RenderFramesNoLock(s16 *out, int frameCount)
 {
 	int frame;
@@ -6728,6 +7023,19 @@ internal int NativeAudio_RenderFramesNoLock(s16 *out, int frameCount)
 	{
 		return 0;
 	}
+
+#if !defined(__3DS__)
+	if (s_audio.init && !s_mixPerSample)
+	{
+		for (frame = 0; frame < frameCount; frame += NATIVE_AUDIO_BLOCK_FRAMES)
+		{
+			const int left = frameCount - frame;
+
+			NativeAudio_MixBlock(&out[frame * NATIVE_AUDIO_CHANNELS], (left < NATIVE_AUDIO_BLOCK_FRAMES) ? left : NATIVE_AUDIO_BLOCK_FRAMES);
+		}
+		return frameCount;
+	}
+#endif
 
 	for (frame = 0; frame < frameCount; frame++)
 	{
@@ -7420,7 +7728,13 @@ int NativeAudio_LifecycleSelfTest(void)
 
 		/* Reference: the real mixer over one vblank. */
 		memcpy(s_audio.voices, seed, sizeof(seed));
+#if !defined(__3DS__)
+		s_mixPerSample = 1;
+#endif
 		NativeAudio_RenderFramesNoLock(scratch, NATIVE_AUDIO_VBLANK_FRAMES);
+#if !defined(__3DS__)
+		s_mixPerSample = 0;
+#endif
 		memcpy(fromMixer, s_audio.voices, sizeof(fromMixer));
 
 		/* Fast path, one sample at a time -- isolates transcription from

@@ -19,6 +19,7 @@
  *   out=PATH    prefix for the pictures and the sums (OUT.txt)
  *   turbo=1     do not wait for the vblank
  *   jitter=0    1 = burn a random time each frame
+ *   pause=0     race frame that presses START, and again 60 frames later; 0 = never
  *   track=1     0 = the track by packets (OpenGL resident builds), and with it the models
  *   models=1    0 = the models by packets
  *   sky=1       0 = the sky by packets
@@ -39,7 +40,7 @@ int g_nativeTurbo = 0;
 
 struct NativeMpTest
 {
-	int on, players, view, level, seed, bots, laps, finish, frames, shot, turbo, jitter, net, row, dirty, breakAt, bye, close;
+	int on, players, view, level, seed, bots, laps, finish, frames, shot, turbo, jitter, net, row, dirty, breakAt, bye, close, pause;
 	int state, menuFrames, raceFrames;
 	char out[200];
 	FILE *log;
@@ -82,6 +83,7 @@ void NativeMpTest_ConfigureFromArgs(int argc, char **argv)
 		s_mpTest.dirty = NativeMpTest_Value(spec, "dirty=", 0);
 		s_mpTest.breakAt = NativeMpTest_Value(spec, "break=", 0);
 		s_mpTest.bye = NativeMpTest_Value(spec, "bye=", 0);
+		s_mpTest.pause = NativeMpTest_Value(spec, "pause=", 0);
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 		{
 			extern int g_dbg_trackRender;
@@ -369,6 +371,12 @@ int NativeMpTest_BeginFrame(void)
 				        d->heldItemID, d->driverRank);
 			}
 			fprintf(s_mpTest.log, "\n");
+#ifndef __3DS__
+			int soundMs, mixMs, worstUs, late;
+
+			NativeAudio_TakeMixStats(&soundMs, &mixMs, &worstUs, &late);
+			Platform_Log("[AUDIO] frame=%d sound=%dms mix=%dms worst=%dus late=%d\n", s_mpTest.raceFrames, soundMs, mixMs, worstUs, late);
+#endif
 			fflush(s_mpTest.log);
 		}
 		if ((s_mpTest.shot > 0) && (s_mpTest.raceFrames > 0) && ((s_mpTest.raceFrames % s_mpTest.shot) == 0))
@@ -382,6 +390,17 @@ int NativeMpTest_BeginFrame(void)
 		if ((s_mpTest.finish > 0) && (s_mpTest.raceFrames >= s_mpTest.finish))
 		{
 			NativeMpTest_Finish(gGT, pads);
+		}
+		if ((s_mpTest.pause > 0) && (s_mpTest.raceFrames >= s_mpTest.pause) && (s_mpTest.raceFrames <= (s_mpTest.pause + 62)))
+		{
+			const int since = s_mpTest.raceFrames - s_mpTest.pause;
+
+			if (since == 0)
+			{
+				sdata->ptrActiveMenu = NULL; // the main menu's, that this race did not go through
+			}
+			pads[0].buttons[0] = ((since < 2) || (since >= 60)) ? (u8)~0x08 : 0xff;
+			pads[0].buttons[1] = 0xff;
 		}
 		if (s_mpTest.raceFrames++ >= s_mpTest.frames)
 		{
