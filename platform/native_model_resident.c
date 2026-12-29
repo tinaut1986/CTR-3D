@@ -32,6 +32,11 @@ int g_dbg_modelResident = 1;
 #define MODELRES_MAX_CHUNKS   20
 /* Linear memory left to everybody else (the next level's track atlas and mesh). */
 #define MODELRES_LINEAR_RESERVE (4u * 1024u * 1024u)
+/* Texture cycles of one level. */
+#define MODELRES_MAX_CYCLES    32
+/* How far a model's texture cycle is followed when its meshes are built. */
+#define MODELRES_WARM_TIMER    256
+#define MODELRES_WARM_VARIANTS 32
 /* Frames without a resident draw before memory the GPU may be reading is reused. */
 #define MODELRES_IDLE_FRAMES  3
 
@@ -73,6 +78,8 @@ global_variable int s_mresUnitY[MODELRES_ATLAS_UNITS];
 global_variable u8 *s_mresChunks[MODELRES_MAX_CHUNKS];
 global_variable int s_mresChunkCount;
 global_variable u32 s_mresChunkUsed;
+global_variable const struct AnimTex *s_mresCycles[MODELRES_MAX_CYCLES]; /* the chains the game steps every frame */
+global_variable int s_mresCycleCount;
 global_variable int s_mresFull; /* out of memory or table room: logged once per level */
 
 global_variable int s_mresResetPending;
@@ -140,6 +147,7 @@ internal void ModelRes_Reset(void)
 	s_mresFrameCount = 0;
 	s_mresCellCount = 0;
 	s_mresShelfCount = 0;
+	s_mresCycleCount = 0;
 	s_mresCheckedCells = 0;
 	s_mresFull = 0;
 	memset(s_mresMeshHash, 0, sizeof(s_mresMeshHash));
@@ -764,9 +772,9 @@ internal int ModelRes_BuildMesh(struct NativeModelResMesh *mesh)
 	return 1;
 }
 
-internal struct NativeModelResMesh *ModelRes_FindMesh(const u32 *commands, const u32 *colors, struct TextureLayout *const *textures, int writer)
+internal struct NativeModelResMesh *ModelRes_FindMesh(const u32 *commands, const u32 *colors, struct TextureLayout *const *textures, u32 variant, int writer)
 {
-	u32 h = (((u32)(uintptr_t)commands >> 2) + (u32)writer) * 2654435761u;
+	u32 h = (((u32)(uintptr_t)commands >> 2) + (u32)writer + variant) * 2654435761u;
 	struct NativeModelResMesh *mesh;
 
 	for (h >>= 16;; h++)
@@ -786,12 +794,13 @@ internal struct NativeModelResMesh *ModelRes_FindMesh(const u32 *commands, const
 			mesh->commands = commands;
 			mesh->colors = colors;
 			mesh->textures = textures;
+			mesh->variant = variant;
 			mesh->writer = (u8)writer;
 			mesh->state = ModelRes_BuildMesh(mesh) ? 1 : -1;
 			return mesh;
 		}
 		mesh = &s_mresMeshes[*slot - 1];
-		if ((mesh->commands == commands) && (mesh->colors == colors) && (mesh->textures == textures) && (mesh->writer == writer))
+		if ((mesh->commands == commands) && (mesh->colors == colors) && (mesh->textures == textures) && (mesh->variant == variant) && (mesh->writer == writer))
 		{
 			return mesh;
 		}
@@ -938,9 +947,41 @@ internal const s16 *ModelRes_FindFrame(const struct NativeModelResMesh *mesh, co
 /* Models whose data the game rewrites while they are on screen. */
 internal int ModelRes_IsRewritten(const struct Model *model, const struct ModelHeader *mh)
 {
-	/* CTR_CycleTex_Model swaps the texture table's entries; RB_Banner.c moves the
-	 * start banner's vertices and colours. */
-	return (mh->animtex != NULL) || (model->id == STATIC_STARTBANNERWAVE);
+	int i;
+
+	/* RB_Banner.c moves the start banner's vertices and colours. */
+	if (model->id == STATIC_STARTBANNERWAVE)
+	{
+		return 1;
+	}
+	/* A chain is followed only if it belongs to a model of the level or of its
+	 * player pack, seen whole when they were loaded. */
+	for (i = 0; (mh->animtex != NULL) && (i < s_mresCycleCount) && (s_mresCycles[i] != mh->animtex); i++)
+	{
+	}
+	return (mh->animtex != NULL) && (i == s_mresCycleCount);
+}
+
+/* CTR_CycleTex_Model swaps entries of the texture table while the model is on
+ * screen: a mesh is good for one set of them. A hash of the set, never 0; or 0 for
+ * a model without such textures. */
+internal u32 ModelRes_Variant(const struct ModelHeader *mh)
+{
+	const struct AnimTex *at = mh->animtex;
+	u32 h = 2166136261u;
+
+	if (at == NULL)
+	{
+		return 0;
+	}
+	/* The chain ends with a pointer to its head. */
+	while (*(const u32 *)at != (u32)(uintptr_t)mh->animtex)
+	{
+		h = (h ^ (u32)*at->ptrActiveTex) * 16777619u;
+		h ^= h >> 13;
+		at = (const struct AnimTex *)&(ANIMTEX_GETARRAY(at))[at->numFrames];
+	}
+	return (h != 0) ? h : 1;
 }
 
 int NativeModelRes_Get(const struct Instance *inst, const struct InstDrawPerPlayer *idpp, int writer, const struct NativeModelResMesh **meshOut, const s16 **positionsOut)
@@ -953,7 +994,7 @@ int NativeModelRes_Get(const struct Instance *inst, const struct InstDrawPerPlay
 		s_mresStatDeclined++;
 		return 0;
 	}
-	mesh = ModelRes_FindMesh((const u32 *)(uintptr_t)idpp->ptrCommandList, (const u32 *)(uintptr_t)idpp->ptrColorLayout, idpp->ptrTexLayout, writer);
+	mesh = ModelRes_FindMesh((const u32 *)(uintptr_t)idpp->ptrCommandList, (const u32 *)(uintptr_t)idpp->ptrColorLayout, idpp->ptrTexLayout, ModelRes_Variant(idpp->mh), writer);
 	if ((mesh == NULL) || (mesh->state != 1))
 	{
 		s_mresStatDeclined++;
@@ -984,9 +1025,31 @@ internal void ModelRes_WarmModel(const struct Model *model)
 	{
 		const struct ModelHeader *mh = &model->headers[i];
 
+		/* Flag 2: CTR_CycleTex_AllModels leaves the header alone. */
+		if ((mh->animtex != NULL) && ((mh->flags & 2) == 0) && (s_mresCycleCount < MODELRES_MAX_CYCLES))
+		{
+			s_mresCycles[s_mresCycleCount++] = mh->animtex;
+		}
 		if ((mh->ptrCommandList != 0) && (mh->ptrColors != NULL) && !ModelRes_IsRewritten(model, mh))
 		{
-			ModelRes_FindMesh((const u32 *)(uintptr_t)mh->ptrCommandList, mh->ptrColors, mh->ptrTexLayout, MODELRES_WRITER_NORMAL);
+			if (mh->animtex == NULL)
+			{
+				ModelRes_FindMesh((const u32 *)(uintptr_t)mh->ptrCommandList, mh->ptrColors, mh->ptrTexLayout, 0, MODELRES_WRITER_NORMAL);
+			}
+			else
+			{
+				/* Every set its cycle goes through, and only those: the table's entries
+				 * mean nothing until the first cycle. The game sets them again before
+				 * the next frame is drawn. */
+				const int first = s_mresMeshCount;
+				int timer;
+
+				for (timer = 0; (timer < MODELRES_WARM_TIMER) && ((s_mresMeshCount - first) < MODELRES_WARM_VARIANTS); timer++)
+				{
+					CTR_CycleTex_Model(mh->animtex, timer);
+					ModelRes_FindMesh((const u32 *)(uintptr_t)mh->ptrCommandList, mh->ptrColors, mh->ptrTexLayout, ModelRes_Variant(mh), MODELRES_WRITER_NORMAL);
+				}
+			}
 		}
 	}
 }

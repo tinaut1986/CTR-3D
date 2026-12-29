@@ -11,7 +11,8 @@
 // are one of a few dozen animation frames. So here each part is converted once and
 // kept in linear memory, in the layout the PICA reads:
 //
-//   mesh    one per (command list, colours, texture table): the unique vertices'
+//   mesh    one per (command list, colours, texture table and, where the game cycles
+//           the table, what it holds): the unique vertices'
 //           UV + colour, and the triangles as indices, grouped by GPU state.
 //   frame   one per animation frame of a mesh: the vertices' positions, exactly as
 //           the walk hands them to the GTE.
@@ -61,6 +62,7 @@ struct NativeModelResMesh
 	const u32 *commands;
 	const u32 *colors;
 	struct TextureLayout *const *textures;
+	u32 variant; // which textures the table holds now, for a model whose textures cycle; 0 = they do not
 	u8 writer; // MODELRES_WRITER_*
 	s8 state;  // 1 = usable, -1 = this model stays on the capture path
 	u8 groupCount;

@@ -51,6 +51,7 @@ int NativeModelEmit_Triangle(const u32 *xy, const u32 *z, const int *c, const st
 }
 int NativeModelEmit_Resident(const struct Instance *inst, const struct InstDrawPerPlayer *idpp, int depthFade) { (void)depthFade; (void)inst; (void)idpp; return 0; }
 int NativeModelEmit_ResidentSplit(const struct Instance *inst, const struct InstDrawPerPlayer *idpp, int mode, int preTransform, int shade) { (void)inst; (void)idpp; (void)mode; (void)preTransform; (void)shade; return 0; }
+#include "game/CTR/CTR_CycleTex.c"
 void NativeModelEmit_EndInstance(void) {}
 int NativeModelEmit_SkipRetailDraw(void) { return 1; }
 int NativeModelEmit_SpecularEnabled(void) { return 1; }
@@ -272,6 +273,39 @@ static void randomModel(void)
 	model.numHeaders = 1; model.headers = &mh;
 	NativeModelRes_Invalidate();
 	for (int k = 0; k < MODELRES_IDLE_FRAMES; k++) NativeModelRes_FrameEdge();
+	if ((mh.ptrTexLayout != 0) && (rnd() % 3 == 0))
+	{
+		/* Entries that cycle, unusable until the first cycle as in a level just loaded.
+		 * Flag 2: the game leaves the chain alone, and it may not even end. */
+		static u32 chain[256];
+		u32 *w = chain;
+		const int links = 1 + rnd() % 4;
+		for (int i = 0; i < links; i++)
+		{
+			struct AnimTex *at = (struct AnimTex *)w;
+			const int slot = rnd() % 64, frames4 = 1 + rnd() % 5;
+			at->ptrActiveTex = (int *)&tlp[slot]; at->numFrames = frames4; at->frameOffset = rnd() % 8; at->frameSkip = rnd() % 3; at->frameCurr = 0;
+			w = (u32 *)(at + 1);
+			for (int k = 0; k < frames4; k++) *w++ = (u32)(uintptr_t)&tl[rnd() % 64];
+			tlp[slot] = (struct TextureLayout *)4;
+		}
+		*w = (u32)(uintptr_t)chain;
+		mh.animtex = (struct AnimTex *)chain;
+		ModelRes_Ready();
+		ModelRes_WarmModel(&model);
+		for (int k = 0; k < 6; k++)
+		{
+			const int before = s_mresMeshCount;
+			CTR_CycleTex_Model(mh.animtex, rnd() % 200);
+			check(&model, &mh, f[k & 1], 0, 0, "random, cycling textures");
+			if ((k == 0) && (before < MODELRES_WARM_VARIANTS) && (s_mresMeshCount != before) && (s_mresMeshes[before].writer == MODELRES_WRITER_NORMAL)) { printf("a set of textures was not built ahead\n"); exit(1); }
+		}
+		mh.flags = 2; chain[0] = 1; s_mresCycleCount = 0;
+		ModelRes_WarmModel(&model);
+		if (!ModelRes_IsRewritten(&model, &mh)) { printf("flag 2 not left alone\n"); exit(1); }
+		mh.flags = 0; mh.animtex = 0;
+		return;
+	}
 	{
 		u32 *d = (rnd() & 1) ? delta : 0;
 		check(&model, &mh, f[0], 0, d, "random");
@@ -323,7 +357,26 @@ static void checkPack(FILE *f, const u32 *big, int index, int isLevel)
 	s_allocated = 0;
 	list = isLevel ? ((struct Level *)d)->ptrModelsPtrArray : (struct Model **)(d + 4);
 	n = isLevel ? (int)((struct Level *)d)->numModels : 1000;
-	for (int i = 0; (i < n) && list[i]; i++) checkModel(list[i]);
+	/* As a level load does: every mesh ahead, then the game's cycle before each frame. */
+	ModelRes_Ready();
+	for (int i = 0; (i < n) && list[i]; i++) ModelRes_WarmModel(list[i]);
+	for (int i = 0; (i < n) && list[i]; i++)
+	{
+		int cycles = 0;
+		for (int h = 0; h < list[i]->numHeaders; h++)
+		{
+			const struct ModelHeader *mh = &list[i]->headers[h];
+			if (mh->animtex == 0) continue;
+			cycles = 1;
+			printf("  cycling: %.16s flags %d\n", mh->name, mh->flags);
+		}
+		for (int timer = 0; timer < (cycles ? 24 : 1); timer += 5)
+		{
+			struct Model *one[2] = {list[i], 0};
+			CTR_CycleTex_AllModels(1, one, timer);
+			checkModel(list[i]);
+		}
+	}
 	printf("file %3d: meshes %3d frames %4d cells %3d atlas %3d+%3d lines, %4ld KiB%s\n", index, s_mresMeshCount, s_mresFrameCount, s_mresCellCount, s_mresUnitY[0], s_mresUnitY[1],
 	       s_allocated >> 10, s_mresFull ? "  FULL" : "");
 	free(b);
