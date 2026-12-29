@@ -208,6 +208,7 @@ global_variable struct
 // defaults (e.g. 0x3fff^2 / 0x40000000 ~= 0.25 per voice).
 #define NATIVE_AUDIO_DIRECT_VOL_MAX         0x8000
 #define NATIVE_AUDIO_VBLANK_FRAMES          (NATIVE_AUDIO_SAMPLE_RATE / 60)
+#define NATIVE_AUDIO_BLOCK_FRAMES           256 // mixed at once
 #define NATIVE_AUDIO_SCHEDULED_QUEUE_FRAMES (NATIVE_AUDIO_VBLANK_FRAMES * 16)
 #define NATIVE_AUDIO_XA_ZIGZAG_TAPS         29
 #define NATIVE_AUDIO_XA_ZIGZAG_PHASES       7
@@ -683,11 +684,21 @@ internal b32 NativeAudio_OutputOpen(void)
 	return s_audio.output.stream != NULL;
 }
 
+#if !defined(__3DS__)
+global_variable SDL_AtomicInt s_audioLockWaiters; // threads that want the mixer's lock
+#endif
+
 internal void NativeAudio_LockOutput(void)
 {
 	if (s_audio.output.stream != NULL)
 	{
+#if !defined(__3DS__)
+		SDL_AddAtomicInt(&s_audioLockWaiters, 1);
 		SDL_LockAudioStream(s_audio.output.stream);
+		SDL_AddAtomicInt(&s_audioLockWaiters, -1);
+#else
+		SDL_LockAudioStream(s_audio.output.stream);
+#endif
 	}
 }
 
@@ -6014,7 +6025,7 @@ internal void SDLCALL NativeAudio_StreamCallback(void *userdata, SDL_AudioStream
 
 	while (framesNeeded > 0)
 	{
-		int chunkFrames = framesNeeded < NATIVE_AUDIO_VBLANK_FRAMES ? framesNeeded : NATIVE_AUDIO_VBLANK_FRAMES;
+		int chunkFrames = framesNeeded < NATIVE_AUDIO_BLOCK_FRAMES ? framesNeeded : NATIVE_AUDIO_BLOCK_FRAMES;
 		int framesReady;
 
 		if (s_audio.output.deterministicRenderMode)
@@ -6044,6 +6055,15 @@ internal void SDLCALL NativeAudio_StreamCallback(void *userdata, SDL_AudioStream
 		}
 
 		framesNeeded -= chunkFrames;
+
+		/* SDL calls this with the stream locked. A whole request takes the Vita some 7 ms, and the game would wait for
+		 * all of it: let it in between two blocks. */
+		if ((framesNeeded > 0) && (SDL_GetAtomicInt(&s_audioLockWaiters) > 0))
+		{
+			SDL_UnlockAudioStream(stream);
+			SDL_DelayNS(50000);
+			SDL_LockAudioStream(stream);
+		}
 	}
 #ifdef CTR_INTERNAL
 	const u64 mixTicks = SDL_GetPerformanceCounter() - mixStart;
@@ -6767,7 +6787,6 @@ internal void NativeAudio_LifecycleVBlankNoLock(int frames, int maxBatch)
  * run. The Vita's CPU could not mix a race in real time a sample at a time. The sound is the same to the bit:
  * --audio-golden checks it.
  */
-#define NATIVE_AUDIO_BLOCK_FRAMES 256
 
 global_variable b32 s_mixPerSample; /* the self-test's reference */
 

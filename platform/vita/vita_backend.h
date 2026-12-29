@@ -25,6 +25,10 @@ int Vita_GlInit(void);
 /* Whether the console has the shader compiler that vitaGL needs. */
 int Vita_HasShaderCompiler(void);
 void Vita_GlSwap(void);
+/* The log's file, written by a thread of its own. LogLine waits for the card only with `urgent`; 0 = no thread. */
+int Vita_LogOpen(const char *path);
+int Vita_LogLine(const char *text, int urgent);
+void Vita_LogClose(void);
 /* A line on the debug console, for what happens before the log exists. */
 void Vita_DebugLog(const char *line);
 /* A message on the screen, until the player closes it. For before the game starts. */

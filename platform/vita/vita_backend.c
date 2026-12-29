@@ -7,6 +7,7 @@
 #include <psp2/kernel/clib.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/message_dialog.h>
 #include <psp2/net/net.h>
@@ -74,6 +75,108 @@ int main(void)
 void Vita_DebugLog(const char *line)
 {
 	sceClibPrintf("%s\n", line);
+}
+
+#define LOG_RING_SIZE (64u * 1024u)
+
+static struct
+{
+	char ring[LOG_RING_SIZE];
+	unsigned int put, got; /* bytes ever put in and written; got only moves in the thread */
+	unsigned int dropped;
+	SceUID file, thread, mutex, wake;
+	int on, closing;
+} s_log;
+
+static int LogThread(SceSize args, void *argp)
+{
+	(void)args;
+	(void)argp;
+	for (;;)
+	{
+		const unsigned int put = __atomic_load_n(&s_log.put, __ATOMIC_ACQUIRE);
+		const unsigned int at = s_log.got % LOG_RING_SIZE;
+		unsigned int size = put - s_log.got;
+
+		if (size == 0)
+		{
+			if (__atomic_load_n(&s_log.closing, __ATOMIC_ACQUIRE))
+			{
+				return 0;
+			}
+			sceKernelWaitSema(s_log.wake, 1, NULL);
+			continue;
+		}
+		size = (size > (LOG_RING_SIZE - at)) ? (LOG_RING_SIZE - at) : size;
+		sceIoWrite(s_log.file, &s_log.ring[at], size);
+		__atomic_store_n(&s_log.got, s_log.got + size, __ATOMIC_RELEASE);
+	}
+}
+
+int Vita_LogOpen(const char *path)
+{
+	s_log.file = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+	if (s_log.file < 0)
+	{
+		return 0;
+	}
+	s_log.put = 0;
+	s_log.got = 0;
+	s_log.closing = 0;
+	s_log.mutex = sceKernelCreateMutex("ctr3d_log", 0, 0, NULL);
+	s_log.wake = sceKernelCreateSema("ctr3d_log", 0, 0, 0x7FFFFFFF, NULL);
+	s_log.thread = sceKernelCreateThread("ctr3d_log", LogThread, 0x10000100 + 20, 16 * 1024, 0, 0, NULL);
+	s_log.on = (s_log.mutex >= 0) && (s_log.wake >= 0) && (s_log.thread >= 0) && (sceKernelStartThread(s_log.thread, 0, NULL) >= 0);
+	if (!s_log.on)
+	{
+		sceIoClose(s_log.file);
+	}
+	return s_log.on;
+}
+
+int Vita_LogLine(const char *text, int urgent)
+{
+	const unsigned int size = (unsigned int)strlen(text);
+
+	if (!s_log.on)
+	{
+		return 0;
+	}
+	sceKernelLockMutex(s_log.mutex, 1, NULL);
+	if ((s_log.put - __atomic_load_n(&s_log.got, __ATOMIC_ACQUIRE)) + size > LOG_RING_SIZE)
+	{
+		s_log.dropped++;
+	}
+	else
+	{
+		for (unsigned int i = 0; i < size; i++)
+		{
+			s_log.ring[(s_log.put + i) % LOG_RING_SIZE] = text[i];
+		}
+		__atomic_store_n(&s_log.put, s_log.put + size, __ATOMIC_RELEASE);
+	}
+	sceKernelUnlockMutex(s_log.mutex, 1);
+	sceKernelSignalSema(s_log.wake, 1);
+
+	/* An error may be the last thing the game says. */
+	for (int i = 0; urgent && (i < 500) && (__atomic_load_n(&s_log.got, __ATOMIC_ACQUIRE) != s_log.put); i++)
+	{
+		sceKernelDelayThread(1000);
+	}
+	return 1;
+}
+
+void Vita_LogClose(void)
+{
+	if (!s_log.on)
+	{
+		return;
+	}
+	s_log.on = 0;
+	__atomic_store_n(&s_log.closing, 1, __ATOMIC_RELEASE);
+	sceKernelSignalSema(s_log.wake, 1);
+	sceKernelWaitThreadEnd(s_log.thread, NULL, NULL);
+	sceIoClose(s_log.file);
 }
 
 void Vita_EarlyInit(void)

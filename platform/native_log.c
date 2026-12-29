@@ -9,6 +9,9 @@
 #ifdef _WIN32
 #include "platform/native_win32.h"
 #endif
+#ifdef __vita__
+#include "platform/vita/vita_backend.h"
+#endif
 
 global_variable FILE *s_logStream = NULL;
 global_variable char s_logPath[512]; // TODO(aalhendi): yeah this is an issue waiting to happen. w/e
@@ -16,6 +19,14 @@ global_variable char s_logPath[512]; // TODO(aalhendi): yeah this is an issue wa
 internal void Platform_LogWrite(FILE *consoleStream, const char *text)
 {
 	FILE *stream = (consoleStream != NULL) ? consoleStream : stdout;
+
+#ifdef __vita__
+	/* A write to the card takes milliseconds: a thread does it. */
+	if (Vita_LogLine(text, stream == stderr))
+	{
+		return;
+	}
+#endif
 
 #ifdef _WIN32
 	OutputDebugStringA(text);
@@ -133,6 +144,12 @@ void Platform_LogInit(const char *appName)
 		}
 	}
 
+#ifdef __vita__
+	if (Vita_LogOpen(s_logPath))
+	{
+		return;
+	}
+#endif
 	s_logStream = fopen(s_logPath, "wb");
 
 	if (s_logStream == NULL)
@@ -144,6 +161,9 @@ void Platform_LogInit(const char *appName)
 void Platform_LogShutdown(void)
 {
 	Platform_LogWarn("---- LOG CLOSED ----\n");
+#ifdef __vita__
+	Vita_LogClose();
+#endif
 
 	if (s_logStream != NULL)
 	{

@@ -52,6 +52,7 @@ global_variable struct
 	u8 *animated; /* by vertex: GLTRACK_ANIMATED and what the textures it has had are, NATIVE_TEXELS_* */
 	u8 *triKey;   /* by triangle of s_trackMesh.indices */
 	int spansStale;
+	int logged;
 	int opaquePending, mixedPending, blendPending; /* still to draw in this walk */
 	int modelsPending;               /* with see-through faces */
 } s_glTrack;
@@ -209,6 +210,7 @@ internal void NativeGlTrack_Free(void)
 	s_glTrack.frame = NULL;
 	s_glTrack.spans = NULL;
 	s_glTrack.leafSpan = NULL;
+	s_glTrack.logged = 0;
 	s_glTrack.vertCount = 0;
 	s_glTrack.leafCount = 0;
 	s_glTrack.opaquePending = 0;
@@ -270,8 +272,11 @@ internal void GlTrack_BuildSpans(void)
 	s_glTrack.leafCount = s_trackMesh.leafCount;
 	s_glTrack.indexCount = out;
 #ifdef CTR_INTERNAL
+	if (!s_glTrack.logged)
 	{
 		u32 perKey[GLTRACK_KEYS] = {0};
+
+		s_glTrack.logged = 1;
 
 		Platform_Log("[GLTRACK] verts=%u idx=%u leaves=%u spans=%u KB=%u\n", s_glTrack.vertCount, out, s_glTrack.leafCount, spans,
 		             (u32)(s_glTrack.vertCount * sizeof(GlTrackVertex) / 1024));
