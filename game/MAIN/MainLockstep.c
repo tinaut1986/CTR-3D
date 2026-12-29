@@ -59,6 +59,7 @@ void Lockstep_Hash(struct GameTracker *gGT, u32 out[LOCKSTEP_HASH_PARTS])
 	u32 h = 2166136261u;
 	u32 seed = PSX_BIOS_GetRandSeed();
 	const u32 gameMode1 = gGT->gameMode1 & ~GAME_MODE_VIBRATION_MASK; // each console's own option
+	const u32 gameMode2 = gGT->gameMode2 & ~LNG_CHANGE;
 	int count;
 
 	LOCKSTEP_MIX(h, seed);
@@ -69,6 +70,7 @@ void Lockstep_Hash(struct GameTracker *gGT, u32 out[LOCKSTEP_HASH_PARTS])
 	LOCKSTEP_MIX(h, gGT->elapsedEventTime);
 	LOCKSTEP_MIX(h, gGT->trafficLightsTimer);
 	h = Lockstep_Mix(h, &gameMode1, sizeof(gameMode1));
+	h = Lockstep_Mix(h, &gameMode2, sizeof(gameMode2));
 	out[0] = h;
 
 	h = 2166136261u;

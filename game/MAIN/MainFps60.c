@@ -273,5 +273,6 @@ void Fps60_Leave30(void)
 
 void Fps60_BeforeSubmit(struct GameTracker *gGT)
 {
-	g_fps60Allowed = Fps60_ContextAllowed(gGT);
+	// Also off in lockstep: a race paced at 60 with 30 Hz logic runs at double speed.
+	g_fps60Allowed = !g_lockstep && Fps60_ContextAllowed(gGT);
 }

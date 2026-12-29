@@ -270,7 +270,8 @@ int NativeMpTest_BeginFrame(void)
 				gGT->arcadeDifficulty = 0x140;
 				gGT->battleLifeLimit = 3;
 				gGT->battleSetup.enabledWeapons = 1;
-				gGT->gameMode2 |= CHEAT_TURBO;
+				gGT->gameMode1 |= ARCADE_MODE;
+				gGT->gameMode2 |= CHEAT_TURBO | CUP_ANY_KIND;
 				sdata->gameProgress.unlocks[0] = 0xffffffffu;
 				data.characterIDs[0] = 6;
 				data.characterIDs[1] = 5;

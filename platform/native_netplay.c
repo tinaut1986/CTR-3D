@@ -948,6 +948,19 @@ internal void NetPlay_CheckHashes(void)
 	}
 }
 
+#ifdef CTR_INTERNAL
+/* The values behind the first sum, one line a frame at the start of a round. */
+internal void NetPlay_TraceFrame(void)
+{
+	struct GameTracker *gGT = sdata->gGT;
+
+	Platform_LogWarn("[NETTRACE] %u seed %08x rnd %x adv %x %x dead %08x t %d el %d tl %d gm %x %x pads %d %d\n", (unsigned)s_net.frame, (unsigned)PSX_BIOS_GetRandSeed(),
+	                 (unsigned)sdata->randomNumber, (unsigned)sdata->advRng.state0, (unsigned)sdata->advRng.state1, *(unsigned *)&gGT->deadcoed_struct,
+	                 (int)gGT->timer, (int)gGT->elapsedEventTime, (int)gGT->trafficLightsTimer, (unsigned)gGT->gameMode1, (unsigned)gGT->gameMode2, (int)sdata->gGamepads->gamepad[0].buttonsHeldCurrFrame,
+	                 (int)sdata->gGamepads->gamepad[1].buttonsHeldCurrFrame);
+}
+#endif
+
 internal void NetPlay_MakeHash(void)
 {
 	const int slot = (int)((s_net.frame / NETPLAY_HASH_FRAMES) % NETPLAY_HASH_KEEP);
@@ -1020,6 +1033,12 @@ internal int NetPlay_RunFrame(void)
 	u32 lastEvents = start;
 	struct NetPad pads[NETPLAY_MAX_PLAYERS];
 
+#ifdef CTR_INTERNAL
+	if (s_net.frame < 40u)
+	{
+		NetPlay_TraceFrame();
+	}
+#endif
 	if ((s_net.frame > 0) && ((s_net.frame % NETPLAY_HASH_FRAMES) == 0))
 	{
 		NetPlay_MakeHash();
@@ -1138,6 +1157,12 @@ void NetPlay_RaceStart(void)
 
 	if (s_net.entering && s_net.settingsReady && menu)
 	{
+		struct GameTracker *gGT = sdata->gGT;
+
+		/* Whatever this console was doing (a demo, a cup) must not stay behind:
+		 * the menu only clears it when a mode is chosen. */
+		gGT->gameMode1 &= GAME_MODE_VIBRATION_MASK | MAIN_MENU | LOADING;
+		gGT->gameMode2 &= CHEAT_ALL | LNG_CHANGE | LEV_SWAP | CREDITS | NO_LEV_INSTANCE;
 		s_net.entering = 0;
 		s_net.running = 1;
 		g_ownView = s_net.status.self;
