@@ -822,6 +822,8 @@ global_variable u32 s_emptyPassTris;
 #if CTR_NATIVE_DIRECT_EMIT
 /* native_direct_emit.c, later in this TU: the bottom HUD's direct path. */
 internal void NativeHudDirect_NextFrame(void);
+/* The HUD's open runs (N3DS_LaneAdd), closed before a packet joins the list they go to. */
+internal void N3DS_HudLanesClose(int bottom);
 /* And the 3D view's effects: the held exhaust smoke. */
 internal void NativeFxDirect_DrawSmoke(void);
 global_variable u32 s_hudDirectNodes;
@@ -3797,6 +3799,9 @@ internal N3DS_Vertex *N3DS_UiOrderAppend(int blendMode, int doubling, int atlas)
 {
 	N3DS_Vertex *dst;
 
+#if CTR_NATIVE_DIRECT_EMIT
+	N3DS_HudLanesClose(0);
+#endif
 	if ((atlas != s_uiOrdRunAtlas) || (blendMode != s_uiOrdRunBlend) || (doubling != s_uiOrdRunDoubling) ||
 	    ((s_uiOrdRunUsed + 3) > N3DS_UIORD_RUN_CAP))
 	{
@@ -4062,6 +4067,9 @@ internal N3DS_Vertex *N3DS_BtmHudAppend(int group, int blendMode, int doubling, 
 {
 	N3DS_Vertex *dst;
 
+#if CTR_NATIVE_DIRECT_EMIT
+	N3DS_HudLanesClose(1);
+#endif
 	if ((group != s_btmhRunGroup) || (atlas != s_btmhRunAtlas) || (blendMode != s_btmhRunBlend) || (doubling != s_btmhRunDoubling) ||
 	    ((s_btmhRunUsed + 3) > N3DS_BTMH_RUN_CAP))
 	{
@@ -4080,6 +4088,177 @@ internal N3DS_Vertex *N3DS_BtmHudAppend(int group, int blendMode, int doubling, 
 	s_btmhRunUsed += 3;
 	return dst;
 }
+
+#if CTR_NATIVE_DIRECT_EMIT
+/*
+ * Open runs of the race HUD, several at once.
+ *
+ * A HUD piece is drawn in two passes (its opaque texels, then its blended ones), so
+ * a row of portraits or digits alternates state at every quad and closed the one open
+ * run each time: two draws per quad. Here up to N3DS_LANES runs stay open, drawn in
+ * the order they were opened, and a triangle joins the latest one of its state unless
+ * it touches (by box) a run opened after it. What overlaps keeps its order; the rest
+ * shares draws. On the bottom list only runs of its own group count, each group being
+ * drawn on its own (N3DS_DrawBottomMapPass).
+ *
+ * The packet path's appends (N3DS_UiOrderAppend, N3DS_BtmHudAppend) close these runs
+ * first, and N3DS_LaneAdd closes theirs, so the lists stay in order. dumpreq `hudlanes`.
+ */
+int g_dbg_hudLanes = 1;
+#define N3DS_LANES 6
+#define N3DS_LANE_CAP 384
+
+typedef struct
+{
+	int used;
+	u8 group, blend, doubling, atlas;
+	s16 box[4];
+	N3DS_Vertex verts[N3DS_LANE_CAP];
+} N3DS_Lane;
+
+typedef struct
+{
+	int count;
+	u8 order[N3DS_LANES]; /* the open ones, oldest first, then the free ones */
+	N3DS_Lane lane[N3DS_LANES];
+} N3DS_LaneList;
+
+global_variable N3DS_LaneList s_uiLanes = {0, {0, 1, 2, 3, 4, 5}, {{0}}};
+global_variable N3DS_LaneList s_btmhLanes = {0, {0, 1, 2, 3, 4, 5}, {{0}}};
+
+/* The oldest open run, to its list's segments. */
+internal void N3DS_LaneCloseOldest(N3DS_LaneList *l)
+{
+	const int id = l->order[0];
+	const N3DS_Lane *a = &l->lane[id];
+	const int bottom = (l == &s_btmhLanes);
+	const int full = bottom ? (s_btmhSegCount >= N3DS_BTMH_MAX_SEGS) : (s_uiOrdSegCount >= N3DS_UIORD_MAX_SEGS);
+	const int base = full ? -1 : N3DS_TvboCheckedAppend(a->verts, a->used);
+	int i;
+
+	if (base < 0)
+	{
+		*(bottom ? &s_btmhDropped : &s_uiOrdDropped) += (u32)(a->used / 3);
+	}
+	else
+	{
+		N3DS_MergeSegment *seg = bottom ? &s_btmhSegs[s_btmhSegCount] : &s_uiOrdSegs[s_uiOrdSegCount];
+
+		seg->blendMode = a->blend;
+		seg->doubling = a->doubling;
+		seg->atlas = a->atlas;
+		seg->baseVertex = base;
+		seg->vertCount = a->used;
+		if (bottom)
+		{
+			const int g = a->group;
+
+			s_btmhSegGroup[s_btmhSegCount++] = (u8)g;
+			if (!s_btmhFHas[g])
+			{
+				s_btmhFBox[g][0] = a->box[0];
+				s_btmhFBox[g][1] = a->box[1];
+				s_btmhFBox[g][2] = a->box[2];
+				s_btmhFBox[g][3] = a->box[3];
+				s_btmhFHas[g] = 1;
+			}
+			else
+			{
+				s_btmhFBox[g][0] = MIN(s_btmhFBox[g][0], a->box[0]);
+				s_btmhFBox[g][1] = MIN(s_btmhFBox[g][1], a->box[1]);
+				s_btmhFBox[g][2] = MAX(s_btmhFBox[g][2], a->box[2]);
+				s_btmhFBox[g][3] = MAX(s_btmhFBox[g][3], a->box[3]);
+			}
+		}
+		else
+		{
+			memcpy(s_uiOrdSegBox[s_uiOrdSegCount++], a->box, sizeof(a->box));
+		}
+	}
+	for (i = 1; i < l->count; i++)
+	{
+		l->order[i - 1] = l->order[i];
+	}
+	l->order[l->count - 1] = (u8)id;
+	l->count--;
+}
+
+internal void N3DS_LanesFlush(N3DS_LaneList *l)
+{
+	while (l->count > 0)
+	{
+		N3DS_LaneCloseOldest(l);
+	}
+}
+
+internal void N3DS_HudLanesClose(int bottom)
+{
+	N3DS_LanesFlush(bottom ? &s_btmhLanes : &s_uiLanes);
+}
+
+/* `count` vertices (whole triangles, box = theirs: x0, y0, x1, y1) to the list. NULL = no room. */
+internal N3DS_Vertex *N3DS_LaneAdd(N3DS_LaneList *l, int group, int blend, int doubling, int atlas, const s16 *box, int count)
+{
+	N3DS_Lane *a = NULL;
+	int i;
+
+	if (l == &s_btmhLanes)
+	{
+		if (s_btmhRunUsed > 0)
+		{
+			N3DS_BtmHudCloseRun();
+		}
+	}
+	else
+	{
+		if (s_uiOrdRunUsed > 0)
+		{
+			N3DS_UiOrderCloseRun();
+		}
+		s_uiOrdPrims += (u32)(count / 3);
+	}
+	for (i = l->count - 1; i >= 0; i--)
+	{
+		N3DS_Lane *c = &l->lane[l->order[i]];
+
+		if ((c->blend == blend) && (c->atlas == atlas) && (c->doubling == doubling) && (c->group == group) && ((c->used + count) <= N3DS_LANE_CAP))
+		{
+			a = c;
+			break;
+		}
+		if (!g_dbg_hudLanes || ((c->group == group) && (box[0] < c->box[2]) && (box[2] > c->box[0]) && (box[1] < c->box[3]) && (box[3] > c->box[1])))
+		{
+			break;
+		}
+	}
+	if (a == NULL)
+	{
+		if (l->count == N3DS_LANES)
+		{
+			N3DS_LaneCloseOldest(l);
+		}
+		a = &l->lane[l->order[l->count++]];
+		a->used = 0;
+		a->group = (u8)group;
+		a->blend = (u8)blend;
+		a->doubling = (u8)doubling;
+		a->atlas = (u8)atlas;
+		a->box[0] = box[0];
+		a->box[1] = box[1];
+		a->box[2] = box[2];
+		a->box[3] = box[3];
+	}
+	else
+	{
+		if (box[0] < a->box[0]) { a->box[0] = box[0]; }
+		if (box[1] < a->box[1]) { a->box[1] = box[1]; }
+		if (box[2] > a->box[2]) { a->box[2] = box[2]; }
+		if (box[3] > a->box[3]) { a->box[3] = box[3]; }
+	}
+	a->used += count;
+	return &a->verts[a->used - count];
+}
+#endif
 
 /*
  * The juiced-wumpa shine (PKTDEPTH_UI_STAMP_HUDSHINE: UI_Weapon_DrawBG's bursts behind the fruit
@@ -4403,6 +4582,9 @@ internal void N3DS_DrawUiPass(void)
 	int lastDoubling = -1;
 	int i;
 
+#if CTR_NATIVE_DIRECT_EMIT
+	N3DS_LanesFlush(&s_uiLanes);
+#endif
 	N3DS_UiOrderCloseRun(); /* the frame's last run is still open */
 	if (s_glyphTexDirty)
 	{
@@ -4489,6 +4671,9 @@ internal void N3DS_DrawBottomMapPass(void)
 
 	N3DS_BtmMapCloseRun();
 	N3DS_BtmFpsCloseRun();
+#if CTR_NATIVE_DIRECT_EMIT
+	N3DS_LanesFlush(&s_btmhLanes);
+#endif
 	N3DS_BtmHudCloseRun();
 
 	if (s_btmmSegCount > s_btmmSegsPeak)
@@ -5718,6 +5903,9 @@ void NativeRenderer_BeginScene(void)
 	/* Same reason as the bins above -- the VBO cursor just reset, so any
 	 * baseVertex a skipped EndScene stranded must not survive into this frame. */
 	s_uiOrdSegCount = 0;
+#if CTR_NATIVE_DIRECT_EMIT
+	s_uiLanes.count = 0;
+#endif
 	s_uiOrdRunUsed = 0;
 	s_uiOrdRunAtlas = -1;
 	s_uiOrdRunBlend = -1;

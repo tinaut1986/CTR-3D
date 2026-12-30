@@ -7185,6 +7185,14 @@ unsigned int N3DS_ReadButtons(void)
 					g_dbg_resolveMemo ^= 1;
 					N3DS_DebugLog(g_dbg_resolveMemo ? "[CTR-3DS] resolve memo: ON" : "[CTR-3DS] resolve memo: OFF");
 				}
+				else if (strncmp(word, "hudlanes", 8) == 0)
+				{
+					extern int g_dbg_hudLanes;
+
+					/* "hudlanes [0|1]": HUD pieces that do not touch share draws (N3DS_LaneAdd). */
+					g_dbg_hudLanes = (word[8] == ' ') ? (atoi(&word[9]) != 0) : !g_dbg_hudLanes;
+					N3DS_DebugLog(g_dbg_hudLanes ? "[CTR-3DS] hudlanes: ON (HUD pieces that do not touch share draws)" : "[CTR-3DS] hudlanes: OFF");
+				}
 				else if (strncmp(word, "hudmemo", 7) == 0)
 				{
 					extern int g_dbg_hudMemo;

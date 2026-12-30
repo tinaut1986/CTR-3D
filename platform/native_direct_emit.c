@@ -623,6 +623,13 @@ typedef struct
 	u8 sub, view, format, tileX, tileY;
 } HudMemoCell;
 
+/* Triangles in a row of one state. */
+typedef struct
+{
+	s16 box[4];
+	u8 blend, textured, atlas, tris;
+} HudMemoRun;
+
 typedef struct
 {
 	u32 words[HUDMEMO_WORDS];
@@ -637,8 +644,8 @@ typedef struct
 	u8 dtdSet, dtdOut; /* a draw-mode word was in it */
 	u8 prims;      /* depth stamps it takes */
 	u8 uiPrims;    /* of them, drawn ones */
-	u8 numTris, numCells;
-	u8 blend[HUDMEMO_TRIS], textured[HUDMEMO_TRIS], atlas[HUDMEMO_TRIS];
+	u8 numTris, numCells, numRuns;
+	HudMemoRun runs[HUDMEMO_TRIS];
 	HudMemoCell cells[HUDMEMO_CELLS];
 	N3DS_Vertex tris[HUDMEMO_TRIS][3];
 } HudMemoEntry;
@@ -788,6 +795,34 @@ internal void HudMemo_NoteCell(s16 page, s16 clut, TexFormat format, N3DS_TexVie
 	m->tileY = (u8)(sub ? (minV / N3DS_SUBPAGE_DIM) : 0);
 }
 
+/* While a node is recorded: a triangle it draws. */
+internal void HudMemo_NoteTri(int blend, int textured, int atlas, const N3DS_Vertex *tri, const s16 *box)
+{
+	HudMemoEntry *e = s_hudMemoRec;
+	HudMemoRun *run = &e->runs[e->numRuns - 1];
+
+	if (e->numTris >= HUDMEMO_TRIS)
+	{
+		s_hudMemoRecOk = 0;
+		return;
+	}
+	if ((e->numRuns == 0) || (run->blend != blend) || (run->textured != textured) || (run->atlas != atlas))
+	{
+		run = &e->runs[e->numRuns++];
+		memcpy(run->box, box, sizeof(run->box));
+		run->blend = (u8)blend;
+		run->textured = (u8)textured;
+		run->atlas = (u8)atlas;
+		run->tris = 0;
+	}
+	run->box[0] = MIN(run->box[0], box[0]);
+	run->box[1] = MIN(run->box[1], box[1]);
+	run->box[2] = MAX(run->box[2], box[2]);
+	run->box[3] = MAX(run->box[3], box[3]);
+	run->tris++;
+	memcpy(e->tris[e->numTris++], tri, sizeof(e->tris[0]));
+}
+
 force_inline u32 HudMemo_Bucket(const u32 *words, u32 len, int group)
 {
 	u32 h = (len << 8) | (u32)group;
@@ -874,48 +909,52 @@ internal int HudDirect_TopCopy(void)
 	return g_dbg_mapBoth && ((g_dbg_mapBoth >= 2) || NativeGpu_UiMapRetailTop());
 }
 
-/* One triangle to the bottom list of its group, and to the top screen's ordered UI
- * list (at the UI's pinned depth) when it keeps a copy. */
-internal void HudDirect_Append(int group, int blend, int textured, int atlas, const N3DS_Vertex *tri, int topCopy)
+/* `count` vertices of one state (whole triangles) to the bottom list of their group,
+ * and to the top screen's ordered UI list (at the UI's pinned depth) when it keeps a
+ * copy. box: theirs. */
+internal void HudDirect_AppendRun(int group, int blend, int textured, int atlas, const N3DS_Vertex *verts, int count, const s16 *box, int topCopy)
 {
-	N3DS_Vertex *dst = (group != 0) ? N3DS_BtmHudAppend(group, blend, textured, atlas) : N3DS_BtmMapAppend(blend, textured, atlas);
+	N3DS_Vertex *dst;
 	int k;
 
-	if (s_hudMemoRec != NULL)
+	if (group != 0)
 	{
-		HudMemoEntry *e = s_hudMemoRec;
-
-		if (e->numTris < HUDMEMO_TRIS)
+		if ((dst = N3DS_LaneAdd(&s_btmhLanes, group, blend, textured, atlas, box, count)) != NULL)
 		{
-			const int n = e->numTris++;
-
-			e->blend[n] = (u8)blend;
-			e->textured[n] = (u8)textured;
-			e->atlas[n] = (u8)atlas;
-			e->tris[n][0] = tri[0];
-			e->tris[n][1] = tri[1];
-			e->tris[n][2] = tri[2];
-		}
-		else
-		{
-			s_hudMemoRecOk = 0;
+			memcpy(dst, verts, (size_t)count * sizeof(*dst));
 		}
 	}
-	if (dst != NULL)
+	else
 	{
-		dst[0] = tri[0];
-		dst[1] = tri[1];
-		dst[2] = tri[2];
-	}
-	if (topCopy && ((dst = N3DS_UiOrderAppend(blend, textured, atlas)) != NULL))
-	{
-		for (k = 0; k < 3; k++)
+		for (k = 0; k < count; k += 3)
 		{
-			dst[k] = tri[k];
+			if ((dst = N3DS_BtmMapAppend(blend, textured, atlas)) != NULL)
+			{
+				memcpy(dst, &verts[k], 3 * sizeof(*dst));
+			}
+		}
+	}
+	if (topCopy && ((dst = N3DS_LaneAdd(&s_uiLanes, 0, blend, textured, atlas, box, count)) != NULL))
+	{
+		for (k = 0; k < count; k++)
+		{
+			dst[k] = verts[k];
 			dst[k].z = (s16)(0xFFFFu - 32768);
 			dst[k].w = (s16)(0xFFFFu - 32768);
 		}
 	}
+}
+
+internal void HudDirect_Append(int group, int blend, int textured, int atlas, const N3DS_Vertex *tri, int topCopy)
+{
+	const s16 box[4] = {(s16)MIN3(tri[0].x, tri[1].x, tri[2].x), (s16)MIN3(tri[0].y, tri[1].y, tri[2].y), (s16)MAX3(tri[0].x, tri[1].x, tri[2].x),
+	                    (s16)MAX3(tri[0].y, tri[1].y, tri[2].y)};
+
+	if (s_hudMemoRec != NULL)
+	{
+		HudMemo_NoteTri(blend, textured, atlas, tri, box);
+	}
+	HudDirect_AppendRun(group, blend, textured, atlas, tri, 3, box, topCopy);
 }
 
 /* LINE_F2 / F3 / F4 / G2 (the speedometer): the one-pixel-wide quads of
@@ -1272,6 +1311,7 @@ internal HudMemoEntry *HudMemo_Find(const u32 *words, u32 len, int topCopy, u32 
 /* What HudDirect_Walk did for it, again. */
 internal void HudMemo_Replay(HudMemoEntry *e)
 {
+	const N3DS_Vertex *verts = e->tris[0];
 	int i;
 
 	e->lastFrame = s_frameCounter;
@@ -1297,9 +1337,12 @@ internal void HudMemo_Replay(HudMemoEntry *e)
 	{
 		activeDrawEnv.dtd = e->dtdOut;
 	}
-	for (i = 0; i < e->numTris; i++)
+	for (i = 0; i < e->numRuns; i++)
 	{
-		HudDirect_Append(e->group, e->blend[i], e->textured[i], e->atlas[i], e->tris[i], e->topCopy);
+		const HudMemoRun *run = &e->runs[i];
+
+		HudDirect_AppendRun(e->group, run->blend, run->textured, run->atlas, verts, run->tris * 3, run->box, e->topCopy);
+		verts += run->tris * 3;
 	}
 	s_hudMemoHits++;
 }
@@ -1341,7 +1384,7 @@ internal int HudDirect_TryNode(const u32 *words, u32 len)
 				static HudMemoEntry chk;
 
 				chk = *e;
-				chk.prims = chk.uiPrims = chk.tpageSet = chk.dtdSet = chk.numTris = chk.numCells = 0;
+				chk.prims = chk.uiPrims = chk.tpageSet = chk.dtdSet = chk.numTris = chk.numCells = chk.numRuns = 0;
 				s_hudMemoRecOk = 1;
 				s_hudMemoRec = &chk;
 				(void)HudDirect_Walk(words, len, 1);
@@ -1350,9 +1393,8 @@ internal int HudDirect_TryNode(const u32 *words, u32 len)
 				s_hudMemoHits++;
 				if (!s_hudMemoRecOk || (chk.prims != e->prims) || (chk.uiPrims != e->uiPrims) || (chk.numTris != e->numTris) || (chk.tpageSet != e->tpageSet) ||
 				    (chk.dtdSet != e->dtdSet) || (e->tpageSet && ((s16)activeDrawEnv.tpage != e->tpageOut)) ||
-				    (e->dtdSet && (activeDrawEnv.dtd != e->dtdOut)) || (memcmp(chk.blend, e->blend, e->numTris) != 0) ||
-				    (memcmp(chk.textured, e->textured, e->numTris) != 0) || (memcmp(chk.atlas, e->atlas, e->numTris) != 0) ||
-				    (memcmp(chk.tris, e->tris, e->numTris * sizeof(e->tris[0])) != 0))
+				    (e->dtdSet && (activeDrawEnv.dtd != e->dtdOut)) || (chk.numRuns != e->numRuns) ||
+				    (memcmp(chk.runs, e->runs, e->numRuns * sizeof(e->runs[0])) != 0) || (memcmp(chk.tris, e->tris, e->numTris * sizeof(e->tris[0])) != 0))
 				{
 					s_hudMemoWrong++;
 				}
@@ -1367,7 +1409,7 @@ internal int HudDirect_TryNode(const u32 *words, u32 len)
 			e = memo ? HudMemo_Take(bucket) : NULL;
 			if (e != NULL)
 			{
-				e->prims = e->uiPrims = e->tpageSet = e->dtdSet = e->numTris = e->numCells = 0;
+				e->prims = e->uiPrims = e->tpageSet = e->dtdSet = e->numTris = e->numCells = e->numRuns = 0;
 				s_hudMemoRecOk = 1;
 				s_hudMemoRec = e;
 			}
