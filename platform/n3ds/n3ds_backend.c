@@ -7193,6 +7193,20 @@ unsigned int N3DS_ReadButtons(void)
 					g_dbg_hudLanes = (word[8] == ' ') ? (atoi(&word[9]) != 0) : !g_dbg_hudLanes;
 					N3DS_DebugLog(g_dbg_hudLanes ? "[CTR-3DS] hudlanes: ON (HUD pieces that do not touch share draws)" : "[CTR-3DS] hudlanes: OFF");
 				}
+				else if (strncmp(word, "hudmdl", 6) == 0)
+				{
+					extern int g_dbg_hudMdl, g_dbg_hudMdlHits, g_dbg_hudMdlStores, g_dbg_hudMdlWrong;
+					char hudLine[128];
+
+					/* "hudmdl [0|1|2]": the packets of the HUD's fruit and rank number kept per picture; 2 = and check them. */
+					if (word[6] == ' ')
+					{
+						g_dbg_hudMdl = atoi(&word[7]);
+					}
+					snprintf(hudLine, sizeof(hudLine), "[CTR-3DS] hudmdl: %d hits=%d stores=%d wrong=%d", g_dbg_hudMdl, g_dbg_hudMdlHits, g_dbg_hudMdlStores, g_dbg_hudMdlWrong);
+					N3DS_DebugLog(hudLine);
+					g_dbg_hudMdlHits = g_dbg_hudMdlStores = g_dbg_hudMdlWrong = 0;
+				}
 				else if (strncmp(word, "hudmemo", 7) == 0)
 				{
 					extern int g_dbg_hudMemo;
