@@ -779,8 +779,30 @@ static u32 RenderBucket_OTAddress(void *ptr)
 static void RenderBucket_GteLoadLightMatrixWords(const MATRIX *m);
 static void RenderBucket_StoreViewMatrixForSplit(struct InstDrawPerPlayer *idpp);
 
+#if defined(CTR_NATIVE) && CTR_NATIVE_GTE_CAPTURE
+/* Every link of the instance being recorded (RenderBucket_DrawHudModel). */
+#define RB_HUDMDL_PRIMS 48
+static struct
+{
+	int on, count;
+	void *prim[RB_HUDMDL_PRIMS];
+	uint32_t *ot[RB_HUDMDL_PRIMS];
+} sRbHudRec;
+#endif
+
 static void RenderBucket_LinkPrimRaw(uint32_t *otEntry, void *prim, u32 lenWord)
 {
+#if defined(CTR_NATIVE) && CTR_NATIVE_GTE_CAPTURE
+	if (sRbHudRec.on)
+	{
+		if (sRbHudRec.count < RB_HUDMDL_PRIMS)
+		{
+			sRbHudRec.prim[sRbHudRec.count] = prim;
+			sRbHudRec.ot[sRbHudRec.count] = otEntry;
+		}
+		sRbHudRec.count++;
+	}
+#endif
 	// NOTE(aalhendi): Source-backs DrawInstPrim_Normal's retail OT tag write at
 	// 0x8006ae50-0x8006ae64.
 	RenderBucket_WritePackedWord(prim, CtrGpu_PackOTTag(*otEntry, lenWord));
@@ -6233,6 +6255,163 @@ static int RenderBucket_PrepareDrawContext(struct RenderBucketDrawContext *ctx, 
 	return 1;
 }
 
+#if defined(CTR_NATIVE) && CTR_NATIVE_GTE_CAPTURE
+/*
+ * The two 3D pieces of the race HUD (the rank number, the fruit) go through the packet
+ * writer, which keeps them on the UI's rules, but their pictures repeat: the number
+ * stands still and the fruit turns through 32 angles. The packets of each picture are
+ * kept, with the ordering-table entry of each one, and written again when everything
+ * that made them is the same. dumpreq `hudmdl`: 0 = always walk the model, 2 = walk it
+ * and compare.
+ */
+int g_dbg_hudMdl = 1;
+int g_dbg_hudMdlHits, g_dbg_hudMdlStores, g_dbg_hudMdlWrong;
+
+#define RB_HUDMDL_ENTRIES 40
+#define RB_HUDMDL_BYTES   1400
+
+struct RbHudMdlKey
+{
+	MATRIX mvp;
+	const void *inst, *model, *level, *mh, *curr, *next, *textures;
+	void *func[4];
+	u32 commands, colors, colorRGBA, reflectionRGBA;
+	int deltas, instFlags, drawFunc, otSpan, distance;
+	s16 alphaScale, half[3], w, h;
+	int specLightX;
+};
+
+struct RbHudMdl
+{
+	struct RbHudMdlKey key;
+	int bytes, prims;
+	u16 primAt[RB_HUDMDL_PRIMS];
+	s16 otAt[RB_HUDMDL_PRIMS]; /* entries from the instance's normal range */
+	u32 words[RB_HUDMDL_BYTES / 4];
+};
+
+static struct RbHudMdl sRbHudMdl[RB_HUDMDL_ENTRIES];
+static int sRbHudMdlNext;
+
+static void RenderBucket_DrawHudModel(struct RenderBucketDrawContext *ctx, struct PrimMem *primMem)
+{
+	const struct InstDrawPerPlayer *idpp = ctx->idpp;
+	const struct Instance *inst = ctx->inst;
+	uint32_t *const ot = (uint32_t *)(uintptr_t)(u32)idpp->otRangeNormal;
+	u8 *const start = (u8 *)primMem->cursor;
+	struct RbHudMdlKey key;
+	struct RbHudMdl *e = NULL;
+	int i, bytes;
+
+	if (!g_dbg_hudMdl || ((idpp->instFlags & SPLIT_STATE_MASK) != 0) || (idpp->mh->animtex != NULL))
+	{
+		RenderBucket_DispatchDrawFunc(ctx);
+		return;
+	}
+	memset(&key, 0, sizeof(key)); /* compared as bytes */
+	memcpy(key.mvp.m, idpp->mvp.m, sizeof(key.mvp.m));
+	memcpy(key.mvp.t, idpp->mvp.t, sizeof(key.mvp.t));
+	key.inst = inst;
+	key.model = inst->model;
+	key.level = sdata->gGT->level1;
+	key.mh = idpp->mh;
+	key.curr = idpp->ptrCurrFrame;
+	key.next = idpp->ptrNextFrame;
+	key.textures = idpp->ptrTexLayout;
+	for (i = 0; i < 4; i++)
+	{
+		key.func[i] = (void *)(uintptr_t)inst->funcPtr[i];
+	}
+	key.commands = idpp->ptrCommandList;
+	key.colors = idpp->ptrColorLayout;
+	key.colorRGBA = inst->colorRGBA;
+	key.reflectionRGBA = inst->reflectionRGBA;
+	key.deltas = idpp->ptrDeltaArray;
+	key.instFlags = idpp->instFlags;
+	key.drawFunc = idpp->unkEC;
+	key.otSpan = idpp->otRangeSecondary - idpp->otRangeNormal;
+	key.distance = ctx->pb->distanceToScreen_PREV;
+	key.alphaScale = idpp->alphaScale;
+	key.half[0] = idpp->halfVector.x;
+	key.half[1] = idpp->halfVector.y;
+	key.half[2] = idpp->halfVector.z;
+	key.w = ctx->pb->rect.w;
+	key.h = ctx->pb->rect.h;
+	key.specLightX = inst->specLightX;
+
+	for (i = 0; i < RB_HUDMDL_ENTRIES; i++)
+	{
+		if ((sRbHudMdl[i].bytes > 0) && (memcmp(&sRbHudMdl[i].key, &key, sizeof(key)) == 0))
+		{
+			e = &sRbHudMdl[i];
+			break;
+		}
+	}
+	/* Room to spare: near the end of the buffer the writer has its own rules. */
+	if ((e != NULL) && (g_dbg_hudMdl != 2) && ((start + (2 * RB_HUDMDL_BYTES)) < (u8 *)primMem->end))
+	{
+		memcpy(start, e->words, (size_t)e->bytes);
+		for (i = 0; i < e->prims; i++)
+		{
+			u32 *prim = (u32 *)(start + e->primAt[i]);
+
+			RenderBucket_LinkPrimRaw(ot + e->otAt[i], prim, *prim & 0xff000000u);
+		}
+		primMem->cursor = start + e->bytes;
+		g_dbg_hudMdlHits++;
+		return;
+	}
+
+	sRbHudRec.on = 1;
+	sRbHudRec.count = 0;
+	RenderBucket_DispatchDrawFunc(ctx);
+	sRbHudRec.on = 0;
+	bytes = (int)((u8 *)primMem->cursor - start);
+
+	if (e != NULL)
+	{
+		int wrong = (bytes != e->bytes) || (sRbHudRec.count != e->prims);
+
+		for (i = 0; !wrong && (i < e->prims); i++)
+		{
+			const int at = e->primAt[i];
+			const int next = (i + 1 < e->prims) ? e->primAt[i + 1] : bytes;
+
+			wrong = ((u8 *)sRbHudRec.prim[i] != (start + at)) || (sRbHudRec.ot[i] != (ot + e->otAt[i])) || (start[at + 3] != ((u8 *)e->words)[at + 3]) ||
+			        (memcmp(start + at + 4, (u8 *)e->words + at + 4, (size_t)(next - at - 4)) != 0);
+		}
+		g_dbg_hudMdlHits++;
+		g_dbg_hudMdlWrong += wrong;
+		return;
+	}
+	if ((bytes <= 0) || (bytes > RB_HUDMDL_BYTES) || (sRbHudRec.count <= 0) || (sRbHudRec.count > RB_HUDMDL_PRIMS))
+	{
+		return;
+	}
+	e = &sRbHudMdl[sRbHudMdlNext];
+	e->bytes = 0;
+	for (i = 0; i < sRbHudRec.count; i++)
+	{
+		const intptr_t at = (u8 *)sRbHudRec.prim[i] - start;
+		const intptr_t entry = sRbHudRec.ot[i] - ot;
+
+		/* In the order they lie in memory, or it is not a run of packets. */
+		if ((at < 0) || (at >= bytes) || ((i == 0) ? (at != 0) : (at <= e->primAt[i - 1])) || (entry != (s16)entry))
+		{
+			return;
+		}
+		e->primAt[i] = (u16)at;
+		e->otAt[i] = (s16)entry;
+	}
+	e->key = key;
+	e->prims = sRbHudRec.count;
+	memcpy(e->words, start, (size_t)bytes);
+	e->bytes = bytes;
+	sRbHudMdlNext = (sRbHudMdlNext + 1) % RB_HUDMDL_ENTRIES;
+	g_dbg_hudMdlStores++;
+}
+#endif
+
 void RenderBucket_Execute(void *param_1, struct PrimMem *param_2)
 {
 	struct RenderBucketEntry *entry = (struct RenderBucketEntry *)param_1;
@@ -6291,7 +6470,7 @@ void RenderBucket_Execute(void *param_1, struct PrimMem *param_2)
 				}
 				const uintptr_t hudStart = (uintptr_t)param_2->cursor;
 
-				RenderBucket_DispatchDrawFunc(&ctx);
+				RenderBucket_DrawHudModel(&ctx, param_2);
 				NativeGpu_MarkUiHudRange(hudStart, (uintptr_t)param_2->cursor, hudGroup);
 				continue;
 			}
