@@ -77,17 +77,9 @@ global_variable ShaderID s_previousShader = (ShaderID)-1;
 global_variable TextureID s_vramTexturesDouble[VRAM_TEXTURE_COUNT];
 global_variable TextureID s_vramTexture;
 
-// VRAM a second time, read as the colours that it holds: a palette's entry is its colour, with no table to look it up in.
-// Desktop: only to check the Vita's shaders (-DNATIVE_VRAM_COLOURS=1).
-#ifndef NATIVE_VRAM_COLOURS
-#ifdef __vita__
-#define NATIVE_VRAM_COLOURS 1
-#else
-#define NATIVE_VRAM_COLOURS 0
-#endif
-#endif
 #if NATIVE_VRAM_COLOURS
 global_variable TextureID s_vramColours[VRAM_TEXTURE_COUNT];
+global_variable TextureID s_trackAtlas;
 #endif
 global_variable TextureID s_rgLutTexture = (TextureID)-1;
 global_variable int s_vramTextureIndex = 0;
@@ -342,6 +334,13 @@ void NativeRenderer_Shutdown(void)
 
 	NativeRenderer_DestroyTexture(s_whiteTexture);
 	NativeRenderer_DestroyTexture(s_rgLutTexture);
+#if NATIVE_VRAM_COLOURS
+	if (s_trackAtlas != 0)
+	{
+		NativeRenderer_DestroyTexture(s_trackAtlas);
+		s_trackAtlas = 0;
+	}
+#endif
 	for (int i = 0; i < FRAME_COPY_COUNT; i++)
 	{
 		glDeleteFramebuffers(1, &s_frameCopies[i].framebuffer);
@@ -578,7 +577,7 @@ internal void NativeRenderer_SetShader(const ShaderID shader);
 internal void NativeRenderer_CopyRGBAFramebufferToVRAM(u32 *src, int x, int y, int w, int h, int update_vram, int flip_y);
 
 // By vertices (packets, resident), NATIVE_SHADER_* and TexFormat.
-global_variable GTEShader s_gteShaders[2][3][4];
+global_variable GTEShader s_gteShaders[3][3][4];
 global_variable const GTEShader *s_gteShaderSet = s_gteShaders[0][0];
 global_variable int s_shaderTrack, s_shaderKind;
 
@@ -831,6 +830,17 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 #define GTE_COLOUR_SCALE ""
 #endif
 
+// With an atlas, a_extra is what takes a coordinate from its page to there.
+#define GTE_TRACK_PAGE \
+	"		v_page_clut.x = fract(a_extra.x / 16.0) * 1024.0;\n" \
+	"		v_page_clut.y = floor(a_extra.x / 16.0) * 256.0;\n" \
+	"		v_page_clut.z = fract(a_extra.y / 64.0);\n" \
+	"		v_page_clut.w = floor(a_extra.y / 64.0) / 512.0;\n" \
+	"		v_page_clut += vec4(" GTE_BIAS_X ", " GTE_BIAS_Y ", c_UVFudge);\n" GTE_WORD_UV
+#define GTE_ATLAS_PAGE \
+	"		v_page_clut = vec4(0.0, 0.0, 0.0, 0.0);\n" \
+	"		v_uv = (a_texcoord.xy + a_extra + vec2(" GTE_BIAS_Y ", " GTE_BIAS_Y ")) * vec2(1.0 / 1024.0, 1.0 / 2048.0);\n"
+
 #define GTE_WORD_UV "		v_uv = (v_texcoord.xy * vec2(TEXEL_WORDS, 1.0) + v_page_clut.xy) * vec2(1.0 / 1024.0, 1.0 / 512.0);\n"
 
 #define GTE_VERTEX_SHADER                                                                                          \
@@ -858,7 +868,7 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 // The resident track (native_gl_track.c): model space in, projected here. Everything is times w = view.z / H until the
 // GPU divides; the draw order of a face moves it a little, as in ctr_track.v.pica.
-#define GTE_TRACK_VERTEX_SHADER                                                                     \
+#define GTE_TRACK_VERTEX_SHADER(PAGE)                                                                     \
 	"	attribute vec4 a_position; // x, y, z, draw order\n"                                             \
 	"	attribute vec4 a_texcoord; // uv, color multiplier, dither\n"                                    \
 	"	attribute vec4 a_color;\n"                                                                       \
@@ -885,11 +895,7 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
 	"		v_texcoord = a_texcoord;\n"                                                                     \
 	"		v_color = a_color;\n"                                                                           \
 	"		v_color.xyz = (a_color.xyz * cameraFade.w + cameraFade.xyz) * a_texcoord.z;\n" GTE_COLOUR_SCALE \
-	"		v_page_clut.x = fract(a_extra.x / 16.0) * 1024.0;\n"                                            \
-	"		v_page_clut.y = floor(a_extra.x / 16.0) * 256.0;\n"                                             \
-	"		v_page_clut.z = fract(a_extra.y / 64.0);\n"                                                     \
-	"		v_page_clut.w = floor(a_extra.y / 64.0) / 512.0;\n"                                             \
-	"		v_page_clut += vec4(" GTE_BIAS_X ", " GTE_BIAS_Y ", c_UVFudge);\n" GTE_WORD_UV                                       \
+	PAGE \
 	"		v_z = 0.0;\n"                                                                                   \
 	"	}\n"
 #endif
@@ -1244,7 +1250,7 @@ internal void NativeRenderer_InitialisePSXShaders(void)
 	{
 		NativeRenderer_CompilePSXShader(&s_gteShaders[0][0][i], sources[i], GTE_VERTEX_SHADER);
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
-		NativeRenderer_CompilePSXShader(&s_gteShaders[1][0][i], sources[i], GTE_TRACK_VERTEX_SHADER);
+		NativeRenderer_CompilePSXShader(&s_gteShaders[1][0][i], sources[i], GTE_TRACK_VERTEX_SHADER(GTE_TRACK_PAGE));
 #endif
 	}
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
@@ -1255,11 +1261,22 @@ internal void NativeRenderer_InitialisePSXShaders(void)
 
 		for (int track = 0; track < 2; track++)
 		{
-			const char *vertexShader = track ? GTE_TRACK_VERTEX_SHADER : GTE_VERTEX_SHADER;
+			const char *vertexShader = track ? GTE_TRACK_VERTEX_SHADER(GTE_TRACK_PAGE) : GTE_VERTEX_SHADER;
 
 			NativeRenderer_CompilePSXShader(&s_gteShaders[track][NATIVE_SHADER_SOLID][i], (solid != NULL) ? solid : sources[i], vertexShader);
 			NativeRenderer_CompilePSXShader(&s_gteShaders[track][NATIVE_SHADER_BLEND][i], (blend != NULL) ? blend : sources[i], vertexShader);
 		}
+#if NATIVE_TRACK_ATLAS
+		if (i == TF_16_BIT)
+		{
+			const char *vertexShader = GTE_TRACK_VERTEX_SHADER(GTE_ATLAS_PAGE);
+			GTEShader(*shaders)[4] = s_gteShaders[NATIVE_SHADERS_ATLAS];
+
+			NativeRenderer_CompilePSXShader(&shaders[NATIVE_SHADER_ANY][i], sources[i], vertexShader);
+			NativeRenderer_CompilePSXShader(&shaders[NATIVE_SHADER_SOLID][i], (solid != NULL) ? solid : sources[i], vertexShader);
+			NativeRenderer_CompilePSXShader(&shaders[NATIVE_SHADER_BLEND][i], (blend != NULL) ? blend : sources[i], vertexShader);
+		}
+#endif
 		free(solid);
 		free(blend);
 	}
@@ -1600,7 +1617,7 @@ void NativeRenderer_SetTexture(TextureID texture, TexFormat texFormat)
 	glActiveTexture(GL_TEXTURE1);
 #if NATIVE_VRAM_COLOURS
 	// What has no texture is drawn with the white one.
-	glBindTexture(GL_TEXTURE_2D, (texture == s_vramTexture) ? s_vramColours[s_vramTextureIndex] : s_whiteTexture);
+	glBindTexture(GL_TEXTURE_2D, (texture == s_vramTexture) ? s_vramColours[s_vramTextureIndex] : ((texture == s_trackAtlas) ? texture : s_whiteTexture));
 #else
 	glBindTexture(GL_TEXTURE_2D, s_rgLutTexture);
 #endif
@@ -2787,9 +2804,9 @@ void NativeRenderer_BeginResidentDepth(void)
 	NativeRenderer_ApplyDepth();
 }
 
-void NativeRenderer_UseTrackShaders(int on)
+void NativeRenderer_UseTrackShaders(int set)
 {
-	s_shaderTrack = on;
+	s_shaderTrack = set;
 	NativeRenderer_SetShaderKind(NATIVE_SHADER_ANY);
 }
 
@@ -2818,6 +2835,64 @@ internal u32 NativeRenderer_VersionOf(int x, int y, int w, int h)
 	return version;
 }
 
+u32 NativeRenderer_VRAMVersion(void)
+{
+	return s_vramVersion;
+}
+
+u32 NativeRenderer_TextureVersion(int tpage, int clut, int u0, int v0, int u1, int v1)
+{
+	const int format = (tpage >> 7) & 3;
+	const int bits = (format < 2) ? (4 << format) : 16;
+	const int left = ((tpage & 0xf) << 6) + ((u0 * bits) >> 4);
+	const int right = ((tpage & 0xf) << 6) + ((u1 * bits) >> 4);
+	u32 version = NativeRenderer_VersionOf(left, ((tpage & 0x10) << 4) + v0, right - left + 1, v1 - v0 + 1);
+
+	if (format < 2)
+	{
+		version = MAX(version, NativeRenderer_VersionOf((clut & 0x3f) << 4, (clut >> 6) & 0x1ff, 1 << bits, 1));
+	}
+	return version;
+}
+
+#if NATIVE_TRACK_ATLAS
+TextureID NativeRenderer_GetTrackAtlas(void)
+{
+	if (s_trackAtlas == 0)
+	{
+		glGenTextures(1, &s_trackAtlas);
+		glBindTexture(GL_TEXTURE_2D, s_trackAtlas);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+#ifdef __vita__
+		glTexImage2D(GL_TEXTURE_2D, 0, VRAM_INTERNAL_FORMAT, NATIVE_TRACK_ATLAS_W, NATIVE_TRACK_ATLAS_H, 0, VRAM_FORMAT, GL_UNSIGNED_BYTE, NULL);
+		if (!Vita_GlAsColours())
+		{
+			NativeRenderer_DestroyTexture(s_trackAtlas);
+			s_trackAtlas = 0;
+		}
+#else
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB5_A1, NATIVE_TRACK_ATLAS_W, NATIVE_TRACK_ATLAS_H, 0, GL_RGBA, GL_UNSIGNED_SHORT_1_5_5_5_REV, NULL);
+#endif
+		s_lastBoundTexture = (TextureID)-1;
+	}
+	return s_trackAtlas;
+}
+
+void NativeRenderer_WriteTrackAtlas(int x, int y, int w, int h, const u16 *texels)
+{
+	glBindTexture(GL_TEXTURE_2D, s_trackAtlas);
+#ifdef __vita__
+	Vita_GlWriteTexels(x, y, w, h, texels);
+#else
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_SHORT_1_5_5_5_REV, texels);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+#endif
+	s_lastBoundTexture = (TextureID)-1;
+}
+#endif
+
 // Remembered until that part of the VRAM changes.
 int NativeRenderer_TexelKindsNow(int tpage, int clut, int u0, int v0, int u1, int v1)
 {
@@ -2829,22 +2904,12 @@ int NativeRenderer_TexelKindsNow(int tpage, int clut, int u0, int v0, int u1, in
 	const u32 texture = ((u32)(u16)tpage << 16) | (u16)clut;
 	const u32 box = ((u32)u0 << 24) | ((u32)v0 << 16) | ((u32)u1 << 8) | (u32)v1;
 	const u32 slot = (((texture * 31u) + box) * 2654435761u) >> 22;
-	const int format = (tpage >> 7) & 3;
-	const int bits = (format < 2) ? (4 << format) : 16;
 
 	if ((s_known[slot].version != 0) && (s_known[slot].texture == texture) && (s_known[slot].box == box))
 	{
 		if (s_known[slot].version != s_vramVersion)
 		{
-			const int left = ((tpage & 0xf) << 6) + ((u0 * bits) >> 4);
-			const int right = ((tpage & 0xf) << 6) + ((u1 * bits) >> 4);
-			u32 version = NativeRenderer_VersionOf(left, ((tpage & 0x10) << 4) + v0, right - left + 1, v1 - v0 + 1);
-
-			if (format < 2)
-			{
-				version = MAX(version, NativeRenderer_VersionOf((clut & 0x3f) << 4, (clut >> 6) & 0x1ff, 1 << bits, 1));
-			}
-			if (version > s_known[slot].version)
+			if (NativeRenderer_TextureVersion(tpage, clut, u0, v0, u1, v1) > s_known[slot].version)
 			{
 				s_known[slot].version = 0;
 			}
@@ -2899,9 +2964,9 @@ void NativeRenderer_SetTrackCamera(const float *x, const float *y, const float *
 	const float params[4] = {h, tie, (float)model, nearer};
 	int i;
 
-	for (i = 0; i < 12; i++)
+	for (i = 0; i < 24; i++)
 	{
-		const GTEShader *sh = &s_gteShaders[1][i / 4][i % 4];
+		const GTEShader *sh = &s_gteShaders[1 + (i / 12)][(i / 4) % 3][i % 4];
 
 		if (sh->shader == s_previousShader)
 		{

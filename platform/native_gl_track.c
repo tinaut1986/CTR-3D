@@ -55,6 +55,9 @@ global_variable struct
 	int logged;
 	int opaquePending, mixedPending, blendPending; /* still to draw in this walk */
 	int modelsPending;               /* with see-through faces */
+	int atlas;                       /* its textures are in the atlas */
+	u32 atlasVersion;                /* NativeRenderer_VRAMVersion when that was last looked at */
+	u32 rectVersion[TRACK_ATLAS_MAX_RECTS];
 } s_glTrack;
 
 internal const struct NativeTrackAtlasRect *GlTrack_Rect(u16 texRef)
@@ -63,6 +66,81 @@ internal const struct NativeTrackAtlasRect *GlTrack_Rect(u16 texRef)
 
 	return ((rect >= 0) && (rect < s_trackMesh.atlas.rectCount)) ? &s_trackMesh.atlas.rects[rect] : NULL;
 }
+
+#if NATIVE_TRACK_ATLAS
+#define GLTRACK_UNITS_WIDE (NATIVE_TRACK_ATLAS_W / TRACK_ATLAS_DIM)
+
+/* Where a rectangle's (minU, minV) goes in the atlas: one texel in, where there is room for a border. */
+internal void GlTrack_AtlasPlace(const struct NativeTrackAtlasRect *rect, int *x, int *y)
+{
+	*x = ((rect->atlasUnit % GLTRACK_UNITS_WIDE) * TRACK_ATLAS_DIM) + rect->atlasX + (((rect->maxU - rect->minU) + 3) <= rect->allocW);
+	*y = ((rect->atlasUnit / GLTRACK_UNITS_WIDE) * TRACK_ATLAS_DIM) + rect->atlasY + (((rect->maxV - rect->minV) + 3) <= rect->allocH);
+}
+
+/* A rectangle of VRAM as colours, its edges once more around it. */
+internal void GlTrack_AtlasWrite(const struct NativeTrackAtlasRect *rect)
+{
+	local_persist u16 s_texels[256 * 256];
+	const int format = (int)GetTPageFormat(rect->tpage);
+	const int bits = (format < 2) ? (4 << format) : 16;
+	const int pageX = (rect->tpage & 0xf) << 6, pageY = (rect->tpage & 0x10) << 4;
+	const u16 *palette = &vram[(((rect->clut >> 6) & 0x1ff) * VRAM_WIDTH) + ((rect->clut & 0x3f) << 4)];
+	const int left = ((rect->maxU - rect->minU) + 3) <= rect->allocW, top = ((rect->maxV - rect->minV) + 3) <= rect->allocH;
+	u16 *out = s_texels;
+	int x, y, i, j;
+
+	for (j = 0; j < rect->allocH; j++)
+	{
+		const int v = TRKMESH_MIN(TRKMESH_MAX(rect->minV + j - top, rect->minV), rect->maxV);
+		const u16 *row = &vram[((pageY + v) % VRAM_HEIGHT) * VRAM_WIDTH];
+
+		for (i = 0; i < rect->allocW; i++)
+		{
+			const int u = TRKMESH_MIN(TRKMESH_MAX(rect->minU + i - left, rect->minU), rect->maxU);
+			const u16 texel = row[(pageX + ((u * bits) >> 4)) % VRAM_WIDTH];
+
+			*out++ = (format < 2) ? palette[(texel >> ((u * bits) & 15)) & ((1 << bits) - 1)] : texel;
+		}
+	}
+	GlTrack_AtlasPlace(rect, &x, &y);
+	NativeRenderer_WriteTrackAtlas(x - left, y - top, rect->allocW, rect->allocH, s_texels);
+}
+
+/* What the game has changed in VRAM since the last time. */
+internal void GlTrack_AtlasUpdate(void)
+{
+	int i;
+
+	if (!s_glTrack.atlas || (s_glTrack.atlasVersion == NativeRenderer_VRAMVersion()))
+	{
+		return;
+	}
+	s_glTrack.atlasVersion = NativeRenderer_VRAMVersion();
+	for (i = 0; i < s_trackMesh.atlas.rectCount; i++)
+	{
+		const struct NativeTrackAtlasRect *rect = &s_trackMesh.atlas.rects[i];
+		const u32 version = NativeRenderer_TextureVersion(rect->tpage, rect->clut, rect->minU, rect->minV, rect->maxU, rect->maxV);
+
+		if (version > s_glTrack.rectVersion[i])
+		{
+			s_glTrack.rectVersion[i] = version;
+			GlTrack_AtlasWrite(rect);
+		}
+	}
+}
+
+/* All of the track's textures fit, or none is taken from there. */
+internal void GlTrack_AtlasBuild(void)
+{
+	const struct NativeTrackAtlasLayout *atlas = &s_trackMesh.atlas;
+
+	s_glTrack.atlas = (atlas->rectsDropped == 0) && (atlas->unitsUsed > 0) && (NativeRenderer_GetTrackAtlas() != 0);
+	s_glTrack.atlasVersion = 0;
+	memset(s_glTrack.rectVersion, 0, sizeof(s_glTrack.rectVersion));
+	GlTrack_AtlasUpdate();
+}
+CTR_STATIC_ASSERT((GLTRACK_UNITS_WIDE * (NATIVE_TRACK_ATLAS_H / TRACK_ATLAS_DIM)) >= TRACK_ATLAS_MAX_UNITS);
+#endif
 
 /* The same tile is all over a track. Emptied for each one. */
 global_variable struct
@@ -73,7 +151,7 @@ global_variable struct
 
 internal int GlTrack_KeyOf(const struct NativeTrackAtlasRect *rect, int kinds)
 {
-	const int format = (int)GetTPageFormat(rect->tpage) * 4;
+	const int format = (s_glTrack.atlas ? (int)TF_16_BIT : (int)GetTPageFormat(rect->tpage)) * 4;
 	int blend = TRACK_RECT_ABR(rect);
 
 	if (!(kinds & NATIVE_TEXELS_STP))
@@ -142,6 +220,16 @@ internal void GlTrack_WriteVertex(u32 i, const struct NativeTrackAtlasRect *rect
 	v.drawOrder = src->drawOrder;
 	v.page = (rect != NULL) ? GetTPageBase(rect->tpage) : 0;
 	v.clut = (rect != NULL) ? (s16)rect->clut : 0;
+#if NATIVE_TRACK_ATLAS
+	if (s_glTrack.atlas && (rect != NULL))
+	{
+		int x, y;
+
+		GlTrack_AtlasPlace(rect, &x, &y);
+		v.page = (s16)(x - rect->minU);
+		v.clut = (s16)(y - rect->minV);
+	}
+#endif
 	v.u = src->u;
 	v.v = src->v;
 	v.bright = (rect != NULL) ? 2 : 1;
@@ -342,6 +430,9 @@ internal int NativeGlTrack_Build(void)
 		NativeGlTrack_Free();
 		return 0;
 	}
+#if NATIVE_TRACK_ATLAS
+	GlTrack_AtlasBuild();
+#endif
 	s_glTrack.vertCount = s_trackMesh.vertCount;
 	s_glTrack.dirtyLo = s_glTrack.vertCount;
 	s_glTrack.dirtyHi = 0;
@@ -399,14 +490,22 @@ internal void GlTrack_Draw(int key, int pass)
 {
 	static const float s_noFade[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 	const TexFormat format = (key == GLTRACK_UNTEXTURED) ? TF_32_BIT_RGBA : (TexFormat)((key % GLTRACK_MIXED) / 4);
+	const int atlas = s_glTrack.atlas && (key != GLTRACK_UNTEXTURED);
+	TextureID texture = (key == GLTRACK_UNTEXTURED) ? NativeRenderer_GetWhiteTexture() : NativeRenderer_GetVRAMTexture();
 
 	if (s_glTrack.keyCount[key] == 0)
 	{
 		return;
 	}
-	NativeRenderer_UseTrackShaders(1);
+#if NATIVE_TRACK_ATLAS
+	if (atlas)
+	{
+		texture = NativeRenderer_GetTrackAtlas();
+	}
+#endif
+	NativeRenderer_UseTrackShaders(atlas ? NATIVE_SHADERS_ATLAS : NATIVE_SHADERS_TRACK);
 	NativeRenderer_SetShaderKind((pass == 2) ? NATIVE_SHADER_BLEND : ((key <= GLTRACK_UNTEXTURED) ? NATIVE_SHADER_SOLID : NATIVE_SHADER_ANY));
-	NativeRenderer_SetTexture((key == GLTRACK_UNTEXTURED) ? NativeRenderer_GetWhiteTexture() : NativeRenderer_GetVRAMTexture(), format);
+	NativeRenderer_SetTexture(texture, format);
 	NativeRenderer_SetTrackCamera(s_glTrack.qx, s_glTrack.qy, s_glTrack.qw, s_glTrack.h, GLTRACK_TIE, 0, 0.0f, s_noFade);
 	NativeRenderer_SetPSXDrawMaskSet(0);
 	NativeRenderer_SetPSXTextureOutputSTP(key != GLTRACK_UNTEXTURED);
@@ -433,6 +532,9 @@ internal int GlTrack_Prepare(void)
 	{
 		GlTrack_BuildSpans();
 	}
+#if NATIVE_TRACK_ATLAS
+	GlTrack_AtlasUpdate();
+#endif
 	for (key = 0; key < GLTRACK_KEYS; key++)
 	{
 		s_glTrack.keyFirst[key] = out;

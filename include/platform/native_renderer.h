@@ -3,6 +3,26 @@
 
 #include <platform/native_renderer_types.h>
 
+// VRAM a second time, read as the colours that it holds: a palette's entry is its colour, with no table to look it up in.
+// Desktop: only to check the Vita's shaders (-DNATIVE_VRAM_COLOURS=1).
+#ifndef NATIVE_VRAM_COLOURS
+#ifdef __vita__
+#define NATIVE_VRAM_COLOURS 1
+#else
+#define NATIVE_VRAM_COLOURS 0
+#endif
+#endif
+
+// The resident track's textures as colours already (native_gl_track.c): a pixel is one read.
+#define NATIVE_TRACK_ATLAS   NATIVE_VRAM_COLOURS
+#define NATIVE_TRACK_ATLAS_W 1024
+#define NATIVE_TRACK_ATLAS_H 2048
+TextureID NativeRenderer_GetTrackAtlas(void); // 0 = no memory for it
+void NativeRenderer_WriteTrackAtlas(int x, int y, int w, int h, const u16 *texels);
+#define NATIVE_SHADERS_PACKETS 0
+#define NATIVE_SHADERS_TRACK   1
+#define NATIVE_SHADERS_ATLAS   2 // the track's, from its atlas: TF_16_BIT only
+
 int NativeRenderer_InitialiseRender(char *windowName, int width, int height, int fullscreen);
 int NativeRenderer_InitialisePSX(void);
 void NativeRenderer_Shutdown(void);
@@ -21,6 +41,8 @@ void NativeRenderer_NeedFrameCopies(int x, int y, int w, int h);
 #define NATIVE_TEXELS_STP   2 // what a see-through face blends
 #define NATIVE_TEXELS_PLAIN 4
 int NativeRenderer_TexelKinds(int tpage, int clut, int u0, int v0, int u1, int v1);
+u32 NativeRenderer_VRAMVersion(void); // another one after each change
+u32 NativeRenderer_TextureVersion(int tpage, int clut, int u0, int v0, int u1, int v1); // VRAMVersion of its last change
 int NativeRenderer_TexelKindsNow(int tpage, int clut, int u0, int v0, int u1, int v1);
 
 // `discard` alone is two thirds of a frame on the Vita's GPU: only the first kind has it.

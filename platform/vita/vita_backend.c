@@ -249,6 +249,29 @@ void Vita_GlShareAsColours(unsigned int from, unsigned int to)
 	*texture = shared;
 }
 
+int Vita_GlAsColours(void)
+{
+	SceGxmTexture *texture = vglGetGxmTexture(GL_TEXTURE_2D);
+
+	if ((texture == NULL) || (sceGxmTextureGetData(texture) == NULL))
+	{
+		return 0;
+	}
+	return sceGxmTextureSetFormat(texture, SCE_GXM_TEXTURE_FORMAT_U1U5U5U5_ABGR) >= 0;
+}
+
+void Vita_GlWriteTexels(int x, int y, int w, int h, const unsigned short *texels)
+{
+	const SceGxmTexture *texture = vglGetGxmTexture(GL_TEXTURE_2D);
+	const int stride = (sceGxmTextureGetWidth(texture) + 7) & ~7;
+	unsigned short *to = (unsigned short *)sceGxmTextureGetData(texture) + (y * stride) + x;
+
+	for (; h > 0; h--, to += stride, texels += w)
+	{
+		memcpy(to, texels, w * sizeof(*to));
+	}
+}
+
 void Vita_GlSwap(void)
 {
 	vglSwapBuffers(GL_FALSE);
