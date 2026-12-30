@@ -817,6 +817,7 @@ int g_dbg_resolveMemo = 1;
 int g_dbg_skipEmptyPass = 1;
 global_variable u64 s_resolveBlocks;  /* blocks of the last resolved cell (NativeTexBlocks_Build) */
 global_variable int s_resolveTiles;   /* and its side in 8x8 tiles */
+global_variable int s_resolveCell;    /* and its index in the cache of its tier (s_resolveTiles tells which) */
 global_variable u32 s_emptyPassTris;
 #if CTR_NATIVE_DIRECT_EMIT
 /* native_direct_emit.c, later in this TU: the bottom HUD's direct path. */
@@ -825,6 +826,7 @@ internal void NativeHudDirect_NextFrame(void);
 internal void NativeFxDirect_DrawSmoke(void);
 global_variable u32 s_hudDirectNodes;
 global_variable u32 s_hudPacketNodes;
+global_variable u32 s_hudMemoHits, s_hudMemoStores, s_hudMemoStale, s_hudMemoWrong;
 global_variable u8 s_hudPacketCode; /* the last prim that latched a list to packets */
 #endif
 
@@ -5391,6 +5393,7 @@ internal int N3DS_ResolveTriangleTexture_Impl(const GrVertex *v0, const GrVertex
 		}
 
 		cell = N3DS_FindOrDecodeSubPageTexture(texPage, clut, format, view, tileX0, tileY0, minV);
+		s_resolveCell = cell;
 		s_resolveBlocks = s_subPageCache[cell].blocks;
 		s_resolveTiles = N3DS_SUBPAGE_DIM / 8;
 		N3DS_SubCellIndexToAtlasCoord(cell, &atlasIdx, &physCellX, &physCellY, &subX, &subY);
@@ -5437,6 +5440,7 @@ internal int N3DS_ResolveTriangleTexture_Impl(const GrVertex *v0, const GrVertex
 		}
 
 		cell = N3DS_FindOrDecodeTexture(texPage, clut, format, view, minV);
+		s_resolveCell = cell;
 		s_resolveBlocks = s_decodeCache[cell].blocks;
 		s_resolveTiles = N3DS_DECODE_TEXTURE_DIM / 8;
 		N3DS_CellIndexToAtlasCoord(cell, &atlasIdx, &cellX, &cellY);
@@ -6631,8 +6635,11 @@ void NativeRenderer_SwapWindow(void)
 				         (unsigned long)s_emptyPassTris);
 #if CTR_NATIVE_DIRECT_EMIT
 				N3DS_DebugLog(cacheLine);
-				snprintf(cacheLine, sizeof(cacheLine), "[CTR-3DS] huddirect nodes=%lu by packet=%lu (last latch code %02x)", (unsigned long)s_hudDirectNodes,
-				         (unsigned long)s_hudPacketNodes, s_hudPacketCode);
+				snprintf(cacheLine, sizeof(cacheLine), "[CTR-3DS] huddirect nodes=%lu by packet=%lu (last latch code %02x)",
+				         (unsigned long)s_hudDirectNodes, (unsigned long)s_hudPacketNodes, s_hudPacketCode);
+				N3DS_DebugLog(cacheLine);
+				snprintf(cacheLine, sizeof(cacheLine), "[CTR-3DS] hudmemo hits=%lu stores=%lu stale=%lu wrong=%lu", (unsigned long)s_hudMemoHits,
+				         (unsigned long)s_hudMemoStores, (unsigned long)s_hudMemoStale, (unsigned long)s_hudMemoWrong);
 #endif
 				N3DS_DebugLog(cacheLine);
 
@@ -8373,6 +8380,7 @@ void NativeRenderer3DS_DebugInvalidateCaches(void)
 	{
 		s_subPageCache[i].used = 0;
 	}
+	s_vramDirtyBumps++; /* and whatever was remembered of them */
 	N3DS_DebugLog("[CTR-3DS] decode caches invalidated (tier toggle)");
 }
 

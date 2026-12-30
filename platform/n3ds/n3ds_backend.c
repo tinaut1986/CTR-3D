@@ -1437,6 +1437,13 @@ int N3DS_UiEdgeExtend(int x)
 	}
 	return x;
 }
+/* What N3DS_UiEdgeExtend's answers depend on. */
+void N3DS_UiEdgeState(float state[3])
+{
+	state[0] = s_uiShiftPsx;
+	state[1] = s_uiWinL;
+	state[2] = s_uiWinR;
+}
 /* Debug view (DEBUG > ACTIONS > DEPTH TINT, dumpreq 'depthtint', not saved): the vertex shaders colour
  * every vertex by its distance, one blue tone, bright near and dark far (K over the stereo depth, so planes the 3D merges share a tone), so the layers
  * the 3D effect separates can be seen. Independent of the slider. */
@@ -7177,6 +7184,14 @@ unsigned int N3DS_ReadButtons(void)
 
 					g_dbg_resolveMemo ^= 1;
 					N3DS_DebugLog(g_dbg_resolveMemo ? "[CTR-3DS] resolve memo: ON" : "[CTR-3DS] resolve memo: OFF");
+				}
+				else if (strncmp(word, "hudmemo", 7) == 0)
+				{
+					extern int g_dbg_hudMemo;
+
+					/* "hudmemo [0|1|2]": HUD nodes that did not change reuse last frame's vertices; 2 = and check them. */
+					g_dbg_hudMemo = (word[7] == ' ') ? atoi(&word[8]) : !g_dbg_hudMemo;
+					N3DS_DebugLog(g_dbg_hudMemo ? "[CTR-3DS] hudmemo: ON (unchanged HUD nodes reuse their vertices)" : "[CTR-3DS] hudmemo: OFF");
 				}
 				else if (strncmp(word, "huddirect", 9) == 0)
 				{
