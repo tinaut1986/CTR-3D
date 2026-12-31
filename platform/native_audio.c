@@ -28,7 +28,13 @@
  * to fire in genuinely pathological sessions; the bank-reload path
  * (NativeAudio_ResetVoicePcmArena) still drops everything unconditionally.
  */
+#if defined(__3DS__)
 #define NATIVE_AUDIO_VOICE_ARENA_RECLAIM_KEEP (256 * 1024)
+#else
+/* The whole of the sound memory, decoded, is 1.8 MiB (s_pcmCache). */
+#define NATIVE_AUDIO_VOICE_ARENA_RECLAIM_KEEP (3 * 1024 * 1024)
+#define NATIVE_AUDIO_VOICE_ARENA_MAX (6 * 1024 * 1024)
+#endif
 
 #if defined(__3DS__)
 /*
@@ -719,6 +725,9 @@ internal void NativeAudio_UnlockOutput(void)
 
 #if NATIVE_AUDIO_XA_THREAD
 global_variable SDL_Mutex *s_xaPumpMutex;
+global_variable SDL_AtomicInt s_xaOpenWaits;  /* a track that the thread has to open (NativeAudio_XAThreadOpen) */
+global_variable SDL_AtomicInt s_xaOpenCancel; /* it is no longer wanted */
+global_variable int s_xaOpenEntry;            /* its place in ENG.XNF */
 #endif
 
 /* The output's lock, for whoever replaces the live XA stream: its thread is not in the middle of a sector either. */
@@ -2008,7 +2017,7 @@ internal void NativeAudio_FreeByteBuffer(struct NativeAudioByteBuffer *bytes)
 	bytes->size = 0;
 }
 
-#if defined(__3DS__)
+#if defined(__3DS__) || NATIVE_AUDIO_XA_THREAD
 /* XA/ENG.XNF is ~1.8KB and immutable, but NativeAudio_LookupXATrackInfo used
  * to re-read it from the SD card on EVERY call -- and one voice line makes TWO
  * such calls (CDSYS_XAPlay + CDSYS_XAGetTrackLength's cooldown math), each a
@@ -2025,7 +2034,7 @@ internal b32 s_xnfFileCacheTried;
  * untouched. */
 internal int NativeAudio_ReadXnfBytes(struct NativeAudioByteBuffer *bytes)
 {
-#if defined(__3DS__)
+#if defined(__3DS__) || NATIVE_AUDIO_XA_THREAD
 	if (!s_xnfFileCacheTried)
 	{
 		s_xnfFileCacheTried = 1;
@@ -2644,6 +2653,80 @@ void NativeAudio_HwDecodePumpForAudioThread(void)
 }
 #endif
 
+#if !defined(__3DS__)
+/*
+ * What is decoded stays decoded: a sample is a function of its address until
+ * the game writes there. Without this every note decodes its whole sample
+ * again, and on the Vita that is 2 to 8 ms of the game's thread, several times
+ * a second. Offsets, because the arena moves when it grows.
+ */
+#define NATIVE_AUDIO_PCM_CACHE_SIZE 256
+
+struct NativeAudioPcmCacheEntry
+{
+	u32 addr;
+	int count; // samples, 0 = free
+	int offset;
+};
+
+global_variable struct NativeAudioPcmCacheEntry s_pcmCache[NATIVE_AUDIO_PCM_CACHE_SIZE];
+
+internal u32 NativeAudio_SpuSampleEnd(u32 addr, int count)
+{
+	return addr + (((u32)count / XA_SAMPLES_PER_SOUND_UNIT) * 16u);
+}
+
+internal struct NativeAudioPcmCacheEntry *NativeAudio_PcmCacheFind(u32 addr, int count)
+{
+	for (int i = 0; i < NATIVE_AUDIO_PCM_CACHE_SIZE; i++)
+	{
+		if ((s_pcmCache[i].count == count) && (s_pcmCache[i].addr == addr))
+		{
+			return &s_pcmCache[i];
+		}
+	}
+	return NULL;
+}
+
+internal void NativeAudio_PcmCacheAdd(u32 addr, int count, int offset)
+{
+	for (int i = 0; i < NATIVE_AUDIO_PCM_CACHE_SIZE; i++)
+	{
+		if (s_pcmCache[i].count == 0)
+		{
+			s_pcmCache[i].addr = addr;
+			s_pcmCache[i].count = count;
+			s_pcmCache[i].offset = offset;
+			return;
+		}
+	}
+}
+
+/* The game wrote [from, to) of the sound memory: only what was there is decoded again. */
+internal void NativeAudio_PcmCacheWritten(u32 from, u32 to)
+{
+	for (int i = 0; i < NATIVE_AUDIO_PCM_CACHE_SIZE; i++)
+	{
+		const struct NativeAudioPcmCacheEntry *entry = &s_pcmCache[i];
+
+		if ((entry->count != 0) && (entry->addr < to) && (NativeAudio_SpuSampleEnd(entry->addr, entry->count) > from))
+		{
+			s_pcmCache[i].count = 0;
+		}
+	}
+	for (int i = 0; i < NATIVE_AUDIO_SPU_VOICE_COUNT; i++)
+	{
+		struct NativeAudioVoice *voice = &s_audio.voices[i];
+
+		if ((voice->pcm != NULL) && (voice->attr.addr < to) && (NativeAudio_SpuSampleEnd(voice->attr.addr, voice->sampleCount) > from))
+		{
+			NativeAudio_FreeVoicePcm(voice);
+			voice->sampleDirty = voice->active;
+		}
+	}
+}
+#endif
+
 internal void NativeAudio_ResetVoicePcmArenaNoLock(int markDirty)
 {
 	int i;
@@ -2657,6 +2740,9 @@ internal void NativeAudio_ResetVoicePcmArenaNoLock(int markDirty)
 #endif
 
 	NativeAudio_ArenaReset(&s_audio.voicePcmArena);
+#if !defined(__3DS__)
+	memset(s_pcmCache, 0, sizeof(s_pcmCache));
+#endif
 	for (i = 0; i < NATIVE_AUDIO_SPU_VOICE_COUNT; i++)
 	{
 		int wasActive = s_audio.voices[i].active;
@@ -2869,6 +2955,25 @@ internal int NativeAudio_UpdateVoiceSample(struct NativeAudioVoice *voice)
 		return 1;
 	}
 #else
+	{
+		const struct NativeAudioPcmCacheEntry *entry = NativeAudio_PcmCacheFind(voice->attr.addr, scanCount);
+
+		if (entry != NULL)
+		{
+			NativeAudio_FreeVoicePcm(voice);
+			voice->pcm = (s16 *)(s_audio.voicePcmArena.memory + entry->offset);
+			voice->sampleCount = scanCount;
+			voice->loopStart = loopStart;
+			voice->loopEnd = loopEnd;
+			voice->loopEnabled = loopEnabled;
+			voice->sampleDirty = 0;
+			return 1;
+		}
+	}
+	if (s_audio.voicePcmArena.used > NATIVE_AUDIO_VOICE_ARENA_MAX)
+	{
+		NativeAudio_ResetVoicePcmArenaNoLock(1);
+	}
 	memset(&pcm, 0, sizeof(pcm));
 	if (!NativeAudio_PrepareVoicePcmBuffer(scanCount, &pcm, &arenaMarker))
 	{
@@ -2894,6 +2999,10 @@ internal int NativeAudio_UpdateVoiceSample(struct NativeAudioVoice *voice)
 	/* Exact reservation makes this a no-op when the scan and the decode
 	 * agree (they walk identical block logic); kept as the backstop. */
 	NativeAudio_ArenaRewind(&s_audio.voicePcmArena, arenaMarker + pcm.count * (int)sizeof(s16));
+	if (pcm.count == scanCount)
+	{
+		NativeAudio_PcmCacheAdd(voice->attr.addr, scanCount, arenaMarker);
+	}
 
 #if CTR_NATIVE_AUDIO_DECODE_PROFILE
 	s_voiceProf.windowDecodedSamples += pcm.count;
@@ -3842,7 +3951,11 @@ internal void NativeAudio_XAStreamInitRingBackingIfNeeded(void)
 	}
 	if (s_audio.xaPendingStream.discScratch == NULL)
 	{
+#if NATIVE_AUDIO_XA_THREAD
+		s_xaDiscScratchPending.owner = NATIVE_DISC_IMAGE_OWNER_AUDIO; // the thread's too: it opens the tracks, and the streams swap theirs
+#else
 		s_xaDiscScratchPending.owner = NATIVE_DISC_IMAGE_OWNER_MAIN;
+#endif
 		s_audio.xaPendingStream.discScratch = &s_xaDiscScratchPending;
 	}
 }
@@ -4322,6 +4435,12 @@ internal int NativeAudio_XAStreamCountAudioSectors(struct NativeAudioXaSource *s
 		}
 
 		sector += chunk;
+#if NATIVE_AUDIO_XA_THREAD
+		if (SDL_GetAtomicInt(&s_xaOpenCancel))
+		{
+			return 0;
+		}
+#endif
 	}
 
 	return count;
@@ -5549,6 +5668,80 @@ global_variable SDL_Semaphore *s_xaPumpWake;
 global_variable SDL_Thread *s_xaPumpThread;
 global_variable SDL_AtomicInt s_xaPumpStop;
 
+/*
+ * The game's thread takes the XA streams for itself: the thread is not in the middle of anything and has no track left to
+ * open. SDL's mutexes can be locked again by who holds them (NativeAudio_LockOutputAndXA).
+ */
+internal void NativeAudio_XATake(void)
+{
+	if (s_xaPumpMutex == NULL)
+	{
+		return;
+	}
+	SDL_SetAtomicInt(&s_xaOpenCancel, 1);
+	SDL_LockMutex(s_xaPumpMutex);
+	SDL_SetAtomicInt(&s_xaOpenCancel, 0);
+	if (SDL_GetAtomicInt(&s_xaOpenWaits))
+	{
+		SDL_SetAtomicInt(&s_xaOpenWaits, 0);
+		NativeAudio_XASourceClose(&s_audio.xaPendingStream.source);
+		NativeAudio_XAStreamClearNoLock(&s_audio.xaPendingStream);
+	}
+}
+
+internal void NativeAudio_XAGive(void)
+{
+	if (s_xaPumpMutex != NULL)
+	{
+		SDL_UnlockMutex(s_xaPumpMutex);
+	}
+}
+
+/*
+ * The slow part of opening a track: its sectors are counted, which reads all of its file, and the first ones decoded. A
+ * racer's line stopped the race for a tenth of a second.
+ */
+internal void NativeAudio_XAThreadOpen(void)
+{
+	static s32 counts[512]; /* by s_xaOpenEntry, 0 = not known yet */
+	struct NativeAudioXaStream *stream = &s_audio.xaPendingStream;
+	const int entry = s_xaOpenEntry;
+	const int known = (entry >= 0) && (entry < 512) && (counts[entry] > 0);
+	const int sectors = known ? counts[entry] : NativeAudio_XAStreamCountAudioSectors(&stream->source);
+
+	if (SDL_GetAtomicInt(&s_xaOpenCancel))
+	{
+		return; /* NativeAudio_XATake closes it */
+	}
+	if (sectors > 0)
+	{
+		if ((entry >= 0) && (entry < 512))
+		{
+			counts[entry] = sectors;
+		}
+		stream->open = 1;
+		for (int i = 0; (i < NATIVE_AUDIO_XA_PRIME_TARGET) && NativeAudio_XAStreamDecodeNextSector(stream); i++)
+		{
+		}
+	}
+	if (stream->decodedSectorCount == 0)
+	{
+		NativeAudio_XASourceClose(&stream->source);
+		NativeAudio_XAStreamClearNoLock(stream);
+	}
+	else
+	{
+		NativeAudio_LockOutput();
+		NativeAudio_XAStreamSwap(&s_audio.xaStream, stream);
+		s_audio.xa.frameCount = sectors * s_audio.xaStream.framesPerSector;
+		s_audio.xa.sampleRate = s_audio.xaStream.sampleRate;
+		s_audio.xa.stepFp = (u32)(((u64)s_audio.xa.sampleRate << NATIVE_AUDIO_FP_SHIFT) / NATIVE_AUDIO_SAMPLE_RATE);
+		s_audio.xa.active = 1;
+		NativeAudio_UnlockOutput();
+	}
+	SDL_SetAtomicInt(&s_xaOpenWaits, 0);
+}
+
 internal int SDLCALL NativeAudio_XAPumpThreadMain(void *unused)
 {
 	(void)unused;
@@ -5560,6 +5753,10 @@ internal int SDLCALL NativeAudio_XAPumpThreadMain(void *unused)
 			return 0;
 		}
 		SDL_LockMutex(s_xaPumpMutex);
+		if (SDL_GetAtomicInt(&s_xaOpenWaits))
+		{
+			NativeAudio_XAThreadOpen();
+		}
 		NativeAudio_XAStreamPump();
 		SDL_UnlockMutex(s_xaPumpMutex);
 	}
@@ -5597,10 +5794,21 @@ internal void NativeAudio_XAPumpThreadStop(void)
 	if (s_xaPumpThread != NULL)
 	{
 		SDL_SetAtomicInt(&s_xaPumpStop, 1);
+		SDL_SetAtomicInt(&s_xaOpenCancel, 1);
 		SDL_SignalSemaphore(s_xaPumpWake);
 		SDL_WaitThread(s_xaPumpThread, NULL);
 		s_xaPumpThread = NULL;
 	}
+}
+#endif
+
+#if !NATIVE_AUDIO_XA_THREAD
+internal void NativeAudio_XATake(void)
+{
+}
+
+internal void NativeAudio_XAGive(void)
+{
 }
 #endif
 
@@ -6156,6 +6364,7 @@ internal void SDLCALL NativeAudio_StreamCallback(void *userdata, SDL_AudioStream
 
 		framesNeeded -= chunkFrames;
 
+#if !defined(__3DS__)
 		/* SDL calls this with the stream locked. A whole request takes the Vita some 7 ms, and the game would wait for
 		 * all of it: let it in between two blocks. */
 		if ((framesNeeded > 0) && (SDL_GetAtomicInt(&s_audioLockWaiters) > 0))
@@ -6164,6 +6373,7 @@ internal void SDLCALL NativeAudio_StreamCallback(void *userdata, SDL_AudioStream
 			SDL_DelayNS(50000);
 			SDL_LockAudioStream(stream);
 		}
+#endif
 	}
 #ifdef CTR_INTERNAL
 	const u64 mixTicks = SDL_GetPerformanceCounter() - mixStart;
@@ -6402,6 +6612,7 @@ int NativeAudio_RestoreState(const void *src, int srcSize)
 		return 0;
 	}
 
+	NativeAudio_XATake();
 	if (snapshot->xa.active && snapshot->xa.hasTrackIdentity)
 	{
 		// NOTE(aalhendi): outputFrame is in 44100Hz output-frame units; convert
@@ -6413,6 +6624,7 @@ int NativeAudio_RestoreState(const void *src, int srcSize)
 		if (!NativeAudio_XAStreamOpenTrackSeek(&s_audio.xaPendingStream, snapshot->xa.categoryID, snapshot->xa.xaID, targetSourceFrame, &xaFrameCount,
 		                                       &xaSampleRate))
 		{
+			NativeAudio_XAGive();
 			return 0;
 		}
 		haveNewStream = 1;
@@ -6476,6 +6688,7 @@ int NativeAudio_RestoreState(const void *src, int srcSize)
 	NativeAudio_ClearOutputQueueNoLock();
 
 	NativeAudio_UnlockOutputAndXA();
+	NativeAudio_XAGive();
 
 	// The old stream is captured+closed regardless of which branch above ran
 	// -- a restore can replace a track that was playing with one that wasn't.
@@ -8561,9 +8774,7 @@ u32 NativeAudio_SpuWrite(const u8 *addr, u32 size)
 	 * streamed speech -- see NativeAudio_HwStreamInvalidateRange. */
 	NativeAudio_HwStreamInvalidateRange((u32)wptrOfs, (u32)wptrOfs + size);
 #else
-	// NOTE(aalhendi): SPU RAM writes invalidate all decoded voice PCM. Drop cached buffers
-	// so stale samples do not accumulate in the arena during long sessions.
-	NativeAudio_ResetVoicePcmArenaNoLock(1);
+	NativeAudio_PcmCacheWritten((u32)wptrOfs, (u32)wptrOfs + size);
 #endif
 
 	NativeAudio_UnlockOutput();
@@ -8902,11 +9113,13 @@ void NativeAudio_StopXA(void)
 {
 	struct NativeAudioXaClosedSource closed;
 
+	NativeAudio_XATake();
 	NativeAudio_LockOutputAndXA();
 
 	closed = NativeAudio_FreeXA();
 
 	NativeAudio_UnlockOutputAndXA();
+	NativeAudio_XAGive();
 
 	if (closed.open)
 	{
@@ -8931,6 +9144,14 @@ int NativeAudio_IsXAPlaying(void)
 {
 	int playing;
 
+#if NATIVE_AUDIO_XA_THREAD
+	// Before the other: the thread sets `active` and then clears this.
+	if (SDL_GetAtomicInt(&s_xaOpenWaits))
+	{
+		return 1;
+	}
+#endif
+
 	NativeAudio_LockOutput();
 
 	playing = s_audio.xa.active;
@@ -8939,6 +9160,58 @@ int NativeAudio_IsXAPlaying(void)
 
 	return playing;
 }
+
+#if NATIVE_AUDIO_XA_THREAD
+/* The game only finds the track; the thread does the rest (NativeAudio_XAThreadOpen). 0 = there is none, or no such track. */
+internal int NativeAudio_PlayXATrackInThread(int categoryID, int xaID, int volumeLeft, int volumeRight)
+{
+	struct NativeAudioXaClosedSource closed;
+	struct NativeAudioXaTrackInfo info;
+	struct NativeAudioXaStream *stream = &s_audio.xaPendingStream;
+	char path[256];
+
+	if ((s_xaPumpThread == NULL) || s_audio.output.deterministicRenderMode || !NativeAudio_LookupXATrackInfo(categoryID, xaID, &info) ||
+	    !NativeAudio_BuildXAPathForPack(path, sizeof(path), info.pack, categoryID, info.fileNumber))
+	{
+		return 0;
+	}
+
+	NativeAudio_XATake();
+	NativeAudio_XAStreamInitRingBackingIfNeeded();
+	NativeAudio_XAStreamClearNoLock(stream);
+	if (!NativeAudio_XASourceOpenForPack(&stream->source, path, info.pack, info.channelFilter))
+	{
+		NativeAudio_XAGive();
+		return 0;
+	}
+	if (info.numSectors < stream->source.totalSectors)
+	{
+		stream->source.totalSectors = info.numSectors;
+	}
+
+	NativeAudio_LockOutput();
+	closed = NativeAudio_FreeXA();
+	s_audio.xa.categoryID = categoryID;
+	s_audio.xa.xaID = xaID;
+	s_audio.xa.hasTrackIdentity = 1;
+	s_audio.xa.volumeLeft = (s16)volumeLeft;
+	s_audio.xa.volumeRight = (s16)volumeRight;
+	s_audio.commonAttr.cd.volume.left = (s16)volumeLeft;
+	s_audio.commonAttr.cd.volume.right = (s16)volumeRight;
+	s_audio.commonAttr.mask |= SPU_COMMON_CDVOLL | SPU_COMMON_CDVOLR;
+	NativeAudio_UnlockOutput();
+
+	if (closed.open)
+	{
+		NativeAudio_XASourceClose(&closed.source);
+	}
+	s_xaOpenEntry = info.entryIndex;
+	SDL_SetAtomicInt(&s_xaOpenWaits, 1);
+	NativeAudio_XAGive();
+	SDL_SignalSemaphore(s_xaPumpWake);
+	return 1;
+}
+#endif
 
 int NativeAudio_PlayXATrack(int categoryID, int xaID, int volumeLeft, int volumeRight)
 {
@@ -8950,6 +9223,14 @@ int NativeAudio_PlayXATrack(int categoryID, int xaID, int volumeLeft, int volume
 	{
 		return 0;
 	}
+
+#if NATIVE_AUDIO_XA_THREAD
+	if (NativeAudio_PlayXATrackInThread(categoryID, xaID, volumeLeft, volumeRight))
+	{
+		return 1;
+	}
+#endif
+	NativeAudio_XATake();
 
 #if defined(__3DS__)
 	if (categoryID == NATIVE_AUDIO_XA_CATEGORY_MUSIC)
@@ -8964,6 +9245,7 @@ int NativeAudio_PlayXATrack(int categoryID, int xaID, int volumeLeft, int volume
 		NativeAudio_XAVoiceCacheLog("[XAPLAY] music xa=%d ok=%d frames=%d rate=%d prevActive=%d", xaID, ok, frameCount, sampleRate, prevActive);
 		if (!ok)
 		{
+			NativeAudio_XAGive();
 			return 0;
 		}
 	}
@@ -8971,6 +9253,7 @@ int NativeAudio_PlayXATrack(int categoryID, int xaID, int volumeLeft, int volume
 #endif
 	if (!NativeAudio_XAStreamOpenTrack(&s_audio.xaPendingStream, categoryID, xaID, &frameCount, &sampleRate))
 	{
+		NativeAudio_XAGive();
 		return 0;
 	}
 
@@ -8994,6 +9277,7 @@ int NativeAudio_PlayXATrack(int categoryID, int xaID, int volumeLeft, int volume
 	s_audio.xa.active = 1;
 
 	NativeAudio_UnlockOutputAndXA();
+	NativeAudio_XAGive();
 
 	if (closed.open)
 	{
@@ -9014,8 +9298,10 @@ int NativeAudio_PlayXAFile(const char *relativePath, int channelFilter, int volu
 		return 0;
 	}
 
+	NativeAudio_XATake();
 	if (!NativeAudio_XAStreamOpenFile(&s_audio.xaPendingStream, relativePath, channelFilter, &frameCount, &sampleRate))
 	{
+		NativeAudio_XAGive();
 		return 0;
 	}
 
@@ -9039,6 +9325,7 @@ int NativeAudio_PlayXAFile(const char *relativePath, int channelFilter, int volu
 	s_audio.xa.active = 1;
 
 	NativeAudio_UnlockOutputAndXA();
+	NativeAudio_XAGive();
 
 	if (closed.open)
 	{
