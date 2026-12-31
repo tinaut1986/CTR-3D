@@ -1437,6 +1437,13 @@ int N3DS_UiEdgeExtend(int x)
 	}
 	return x;
 }
+/* What N3DS_UiEdgeExtend's answers depend on. */
+void N3DS_UiEdgeState(float state[3])
+{
+	state[0] = s_uiShiftPsx;
+	state[1] = s_uiWinL;
+	state[2] = s_uiWinR;
+}
 /* Debug view (DEBUG > ACTIONS > DEPTH TINT, dumpreq 'depthtint', not saved): the vertex shaders colour
  * every vertex by its distance, one blue tone, bright near and dark far (K over the stereo depth, so planes the 3D merges share a tone), so the layers
  * the 3D effect separates can be seen. Independent of the slider. */
@@ -7178,12 +7185,49 @@ unsigned int N3DS_ReadButtons(void)
 					g_dbg_resolveMemo ^= 1;
 					N3DS_DebugLog(g_dbg_resolveMemo ? "[CTR-3DS] resolve memo: ON" : "[CTR-3DS] resolve memo: OFF");
 				}
+				else if (strncmp(word, "hudlanes", 8) == 0)
+				{
+					extern int g_dbg_hudLanes;
+
+					/* "hudlanes [0|1]": HUD pieces that do not touch share draws (N3DS_LaneAdd). */
+					g_dbg_hudLanes = (word[8] == ' ') ? (atoi(&word[9]) != 0) : !g_dbg_hudLanes;
+					N3DS_DebugLog(g_dbg_hudLanes ? "[CTR-3DS] hudlanes: ON (HUD pieces that do not touch share draws)" : "[CTR-3DS] hudlanes: OFF");
+				}
+				else if (strncmp(word, "hudmdl", 6) == 0)
+				{
+					extern int g_dbg_hudMdl, g_dbg_hudMdlHits, g_dbg_hudMdlStores, g_dbg_hudMdlWrong;
+					char hudLine[128];
+
+					/* "hudmdl [0|1|2]": the packets of the HUD's fruit and rank number kept per picture; 2 = and check them. */
+					if (word[6] == ' ')
+					{
+						g_dbg_hudMdl = atoi(&word[7]);
+					}
+					snprintf(hudLine, sizeof(hudLine), "[CTR-3DS] hudmdl: %d hits=%d stores=%d wrong=%d", g_dbg_hudMdl, g_dbg_hudMdlHits, g_dbg_hudMdlStores, g_dbg_hudMdlWrong);
+					N3DS_DebugLog(hudLine);
+					g_dbg_hudMdlHits = g_dbg_hudMdlStores = g_dbg_hudMdlWrong = 0;
+				}
+				else if (strncmp(word, "hudmemo", 7) == 0)
+				{
+					extern int g_dbg_hudMemo;
+
+					/* "hudmemo [0|1|2]": HUD nodes that did not change reuse last frame's vertices; 2 = and check them. */
+					g_dbg_hudMemo = (word[7] == ' ') ? atoi(&word[8]) : !g_dbg_hudMemo;
+					N3DS_DebugLog(g_dbg_hudMemo ? "[CTR-3DS] hudmemo: ON (unchanged HUD nodes reuse their vertices)" : "[CTR-3DS] hudmemo: OFF");
+				}
 				else if (strncmp(word, "huddirect", 9) == 0)
 				{
 					extern int g_dbg_hudDirect;
 
 					g_dbg_hudDirect = (word[9] == ' ') ? (atoi(&word[10]) != 0) : !g_dbg_hudDirect;
 					N3DS_DebugLog(g_dbg_hudDirect ? "[CTR-3DS] huddirect: ON (bottom HUD and map straight to their vertex lists)" : "[CTR-3DS] huddirect: OFF");
+				}
+				else if (strncmp(word, "fxdirect", 8) == 0)
+				{
+					extern int g_dbg_fxDirect;
+
+					g_dbg_fxDirect = (word[8] == ' ') ? (atoi(&word[9]) != 0) : !g_dbg_fxDirect;
+					N3DS_DebugLog(g_dbg_fxDirect ? "[CTR-3DS] fxdirect: ON (the 3D view's effects straight to their vertex lists)" : "[CTR-3DS] fxdirect: OFF");
 				}
 				else if (strncmp(word, "skippass", 8) == 0)
 				{

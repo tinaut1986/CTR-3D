@@ -562,22 +562,177 @@ internal void NativeSTR_IDCT(const s32 *coefficients, s32 *out)
 	}
 }
 
-internal s32 NativeSTR_DecodeBlock(struct NativeSTRBitReader *br, s32 quant, s32 *out)
+/*
+ * The IDCT of nearly every block: 16-bit operands, two products per instruction
+ * (SMUAD/SMUSD on the ARM11), and only for the rows that have coefficients.
+ *
+ * Coefficients and row results are kept in the order s_idctOrder gives (0 4 2 6 1 3 5 7),
+ * so each pair the butterfly multiplies lies in one word; one kernel does both passes. The
+ * row results keep 3 fractional bits: the output is within one of the exact form's, of
+ * which the picture keeps the top 5 bits. Only while the coefficients add up to less than
+ * NATIVE_STR_FAST_SUM: past that they would not fit, and the exact form is used.
+ */
+#define NATIVE_STR_FAST_SUM 4000
+#define NATIVE_STR_PAIR(lo, hi) (((u32)(hi) << 16) | (u32)(lo))
+
+/* Position of coefficient or row k in its group of eight. */
+global_variable const u8 s_idctOrder[8] = {0, 4, 2, 5, 1, 6, 3, 7};
+
+#if defined(__arm__) && defined(__ARM_ARCH) && (__ARM_ARCH >= 6)
+#define NATIVE_STR_DUAL(name, op)                                         \
+	static inline __attribute__((always_inline)) s32 name(u32 a, u32 b)   \
+	{                                                                     \
+		s32 r;                                                            \
+		__asm__(op " %0, %1, %2" : "=r"(r) : "r"(a), "r"(b) : "cc");      \
+		return r;                                                         \
+	}
+NATIVE_STR_DUAL(NativeSTR_MulAdd2, "smuad")
+NATIVE_STR_DUAL(NativeSTR_MulSub2, "smusd")
+#else
+static inline s32 NativeSTR_MulAdd2(u32 a, u32 b)
 {
-	s32 coefficients[64];
+	return ((s32)(s16)a * (s16)b) + ((s32)(s16)(a >> 16) * (s16)(b >> 16));
+}
+static inline s32 NativeSTR_MulSub2(u32 a, u32 b)
+{
+	return ((s32)(s16)a * (s16)b) - ((s32)(s16)(a >> 16) * (s16)(b >> 16));
+}
+#endif
+
+/* Eight points from `in` (s_idctOrder order) to every `stride`-th of `out`. */
+static inline __attribute__((always_inline)) void NativeSTR_IDCT8(const s16 *in, s16 *out, s32 stride, s32 shift)
+{
+	const s32 half = 1 << (shift - 1);
+	u32 w[4];
+	s32 ee0, ee1, eo0, eo1, e0, e1, e2, e3, o0, o1, o2, o3;
+
+	memcpy(w, in, sizeof(w)); /* 0 4 | 2 6 | 1 3 | 5 7 */
+	ee0 = NativeSTR_MulAdd2(w[0], NATIVE_STR_PAIR(NATIVE_STR_C4, NATIVE_STR_C4)) + half;
+	ee1 = NativeSTR_MulSub2(w[0], NATIVE_STR_PAIR(NATIVE_STR_C4, NATIVE_STR_C4)) + half;
+	eo0 = NativeSTR_MulAdd2(w[1], NATIVE_STR_PAIR(NATIVE_STR_C2, NATIVE_STR_C6));
+	eo1 = NativeSTR_MulSub2(w[1], NATIVE_STR_PAIR(NATIVE_STR_C6, NATIVE_STR_C2));
+	e0 = ee0 + eo0;
+	e3 = ee0 - eo0;
+	e1 = ee1 + eo1;
+	e2 = ee1 - eo1;
+	o0 = NativeSTR_MulAdd2(w[2], NATIVE_STR_PAIR(NATIVE_STR_C1, NATIVE_STR_C3)) + NativeSTR_MulAdd2(w[3], NATIVE_STR_PAIR(NATIVE_STR_C5, NATIVE_STR_C7));
+	o1 = NativeSTR_MulSub2(w[2], NATIVE_STR_PAIR(NATIVE_STR_C3, NATIVE_STR_C7)) - NativeSTR_MulAdd2(w[3], NATIVE_STR_PAIR(NATIVE_STR_C1, NATIVE_STR_C5));
+	o2 = NativeSTR_MulSub2(w[2], NATIVE_STR_PAIR(NATIVE_STR_C5, NATIVE_STR_C1)) + NativeSTR_MulAdd2(w[3], NATIVE_STR_PAIR(NATIVE_STR_C7, NATIVE_STR_C3));
+	o3 = NativeSTR_MulSub2(w[2], NATIVE_STR_PAIR(NATIVE_STR_C7, NATIVE_STR_C5)) + NativeSTR_MulSub2(w[3], NATIVE_STR_PAIR(NATIVE_STR_C3, NATIVE_STR_C1));
+
+	out[0] = (s16)((e0 + o0) >> shift);
+	out[7 * stride] = (s16)((e0 - o0) >> shift);
+	out[1 * stride] = (s16)((e1 + o1) >> shift);
+	out[6 * stride] = (s16)((e1 - o1) >> shift);
+	out[2 * stride] = (s16)((e2 + o2) >> shift);
+	out[5 * stride] = (s16)((e2 - o2) >> shift);
+	out[3 * stride] = (s16)((e3 + o3) >> shift);
+	out[4 * stride] = (s16)((e3 - o3) >> shift);
+}
+
+/* rowMask: the rows with a coefficient (bit = row). The rows of `coefficients` are in plain
+ * order, each one's columns in s_idctOrder's. */
+internal void NativeSTR_IDCTFast(const s16 *coefficients, u32 rowMask, s16 *out)
+{
+	s16 tmp[64] __attribute__((aligned(4)));
+	s32 v, x;
+
+	if (rowMask == 1u) /* the same row eight times */
+	{
+		s16 row[8];
+
+		NativeSTR_IDCT8(coefficients, row, 1, 11);
+		for (x = 0; x < 8; x++)
+		{
+			out[x] = (s16)(((row[x] * NATIVE_STR_C4) + (1 << 18)) >> 19);
+		}
+		for (v = 1; v < 8; v++)
+		{
+			memcpy(&out[v * 8], out, 8 * sizeof(*out));
+		}
+		return;
+	}
+	memset(tmp, 0, sizeof(tmp));
+	for (v = 0; v < 8; v++)
+	{
+		if ((rowMask >> v) & 1u)
+		{
+			NativeSTR_IDCT8(&coefficients[v * 8], &tmp[s_idctOrder[v]], 8, 11);
+		}
+	}
+	for (x = 0; x < 8; x++)
+	{
+		NativeSTR_IDCT8(&tmp[x * 8], &out[x], 8, 19);
+	}
+}
+
+/* AC codes of up to 9 bits, sign included, by the next 9 bits: code | length << 16; 0 = a
+ * longer one (NativeSTR_ReadAcCode). Filled from NativeSTR_ReadAcCode itself. */
+global_variable u32 s_acShort[512];
+
+internal void NativeSTR_InitAcShort(void)
+{
+	s32 i;
+
+	if (s_acShort[511] != 0)
+	{
+		return;
+	}
+	for (i = 0; i < 512; i++)
+	{
+		const u32 bits = (u32)i << 7;
+		const u8 data[8] = {(u8)bits, (u8)(bits >> 8), 0, 0, 0, 0, 0, 0};
+		struct NativeSTRBitReader br;
+		u16 code;
+		s32 used;
+
+		if (i < 8) /* six zeros or more: long codes and the escape's neighbours */
+		{
+			continue;
+		}
+		if ((i >> 3) == 1) /* 000001: the escape */
+		{
+			continue;
+		}
+		NativeSTR_InitBits(&br, data, 8, 0);
+		if (NativeSTR_ReadAcCode(&br, &code) == 0)
+		{
+			continue;
+		}
+		used = (br.nextByte * 8) - br.bufBits;
+		if (used <= 9)
+		{
+			s_acShort[i] = code | ((u32)used << 16);
+		}
+	}
+}
+
+internal s32 NativeSTR_DecodeBlock(struct NativeSTRBitReader *stream, s32 quant, s16 *out)
+{
+	struct NativeSTRBitReader br = *stream;
+	s16 coefficients[64] __attribute__((aligned(4)));
 	s32 k = 0;
-	s32 target;
+	s32 value;
+	s32 sum;
+	u32 rowMask = 1;
 	u16 code;
 
+	value = NativeSTR_Sign10(NativeSTR_ReadBits(&br, 10)) * s_mdecQuantTable[0];
 	memset(coefficients, 0, sizeof(coefficients));
-
-	code = (u16)NativeSTR_ReadBits(br, 10);
-	target = s_mdecZagzig[0];
-	coefficients[target] = NativeSTR_Sign10(code) * s_mdecQuantTable[target];
+	coefficients[0] = (s16)value;
+	sum = (value < 0) ? -value : value;
 
 	for (;;)
 	{
-		if (NativeSTR_ReadAcCode(br, &code) == 0)
+		const u32 entry = s_acShort[NativeSTR_PeekBits(&br, 9)];
+		s32 target;
+
+		if (entry != 0)
+		{
+			code = (u16)entry;
+			NativeSTR_SkipBits(&br, (s32)(entry >> 16));
+		}
+		else if (NativeSTR_ReadAcCode(&br, &code) == 0)
 		{
 			return 0;
 		}
@@ -594,16 +749,70 @@ internal s32 NativeSTR_DecodeBlock(struct NativeSTRBitReader *br, s32 quant, s32
 		}
 
 		target = s_mdecZagzig[k];
-		coefficients[target] = (NativeSTR_Sign10(code) * s_mdecQuantTable[target] * quant + 4) / 8;
+		value = (NativeSTR_Sign10(code) * s_mdecQuantTable[target] * quant + 4) / 8;
+		sum += (value < 0) ? -value : value;
+		rowMask |= 1u << (target >> 3);
+		if ((value < -32768) || (value > 32767))
+		{
+			value = (value < 0) ? -32768 : 32767; /* no real stream has one */
+		}
+		coefficients[(target & ~7) | s_idctOrder[target & 7]] = (s16)value;
 	}
+	*stream = br;
 
-	NativeSTR_IDCT(coefficients, out);
+	if (k == 0) /* DC only (flat blocks, common) */
+	{
+		const s16 flat = (s16)NativeSTR_IDCTRound((s64)NATIVE_STR_C4 * ((s64)NATIVE_STR_C4 * coefficients[0]));
+		s32 i;
+
+		for (i = 0; i < 64; i++)
+		{
+			out[i] = flat;
+		}
+	}
+	else if (sum < NATIVE_STR_FAST_SUM)
+	{
+		NativeSTR_IDCTFast(coefficients, rowMask, out);
+	}
+	else
+	{
+		s32 wide[64], result[64];
+		s32 i;
+
+		for (i = 0; i < 64; i++)
+		{
+			wide[i] = coefficients[(i & ~7) | s_idctOrder[i & 7]];
+		}
+		NativeSTR_IDCT(wide, result);
+		for (i = 0; i < 64; i++)
+		{
+			out[i] = (s16)((result[i] < -32768) ? -32768 : ((result[i] > 32767) ? 32767 : result[i]));
+		}
+	}
 	return 1;
+}
+
+/* The top 5 bits of value clamped to 0..255; one instruction on the ARM11. */
+static inline __attribute__((always_inline)) u32 NativeSTR_Sat8Top5(s32 value)
+{
+#if defined(__arm__) && defined(__ARM_ARCH) && (__ARM_ARCH >= 6)
+	u32 r;
+
+	__asm__("usat %0, #5, %1, asr #3" : "=r"(r) : "r"(value));
+	return r;
+#else
+	return (u32)NativeSTR_Sat8(value) >> 3;
+#endif
 }
 
 internal s32 NativeSTR_DecodeMacroblock(struct NativeSTRBitReader *br, s32 quant, s32 baseX, s32 baseY)
 {
-	s32 blocks[6][64];
+	s16 blocks[6][64] __attribute__((aligned(4)));
+	u16 edge[16 * 16];
+	const s32 width = s_str.width;
+	const s32 inside = ((baseX + 16) <= width) && ((baseY + 16) <= s_str.height);
+	u16 *const pixels = inside ? &s_str.rgb555[(baseY * width) + baseX] : edge;
+	const s32 stride = inside ? width : 16;
 	s32 i;
 	s32 x;
 	s32 y;
@@ -617,7 +826,7 @@ internal s32 NativeSTR_DecodeMacroblock(struct NativeSTRBitReader *br, s32 quant
 	}
 
 	/* The original per-pixel YCbCr -> RGB555 arithmetic (r = y + (91881 cr + 32768) >> 16 + 128, etc.), with the chroma terms (shared by
-	 * each 2x2 group) computed once per group and the bounds tested per row and column pair. */
+	 * each 2x2 group) computed once per group. */
 	for (y = 0; y < 16; y += 2)
 	{
 		for (x = 0; x < 16; x += 2)
@@ -627,39 +836,30 @@ internal s32 NativeSTR_DecodeMacroblock(struct NativeSTRBitReader *br, s32 quant
 			const s32 rAdd = ((91881 * cr + 32768) >> 16) + 128;
 			const s32 gSub = ((22554 * cb + 46802 * cr + 32768) >> 16) - 128;
 			const s32 bAdd = ((116130 * cb + 32768) >> 16) + 128;
-			s32 dy;
-			s32 dx;
+			const s16 *luma = &blocks[2 + ((y >> 3) * 2) + (x >> 3)][((y & 7) * 8) + (x & 7)];
+			u16 *dst = &pixels[(y * stride) + x];
+			s32 row;
 
-			for (dy = 0; dy < 2; dy++)
+			for (row = 0; row < 2; row++)
 			{
-				const s32 py = y + dy;
-				const s32 dstY = baseY + py;
-				const s32 *lumaRow;
+				const s32 a = luma[0];
+				const s32 b = luma[1];
 
-				if (dstY >= s_str.height)
-				{
-					break;
-				}
-				lumaRow = &blocks[(py < 8) ? ((x < 8) ? 2 : 3) : ((x < 8) ? 4 : 5)][(py & 7) * 8];
-				for (dx = 0; dx < 2; dx++)
-				{
-					const s32 px = x + dx;
-					const s32 dstX = baseX + px;
-					s32 luma;
-					s32 r;
-					s32 g;
-					s32 b;
+				dst[0] = (u16)(NativeSTR_Sat8Top5(a + rAdd) | (NativeSTR_Sat8Top5(a - gSub) << 5) | (NativeSTR_Sat8Top5(a + bAdd) << 10));
+				dst[1] = (u16)(NativeSTR_Sat8Top5(b + rAdd) | (NativeSTR_Sat8Top5(b - gSub) << 5) | (NativeSTR_Sat8Top5(b + bAdd) << 10));
+				luma += 8;
+				dst += stride;
+			}
+		}
+	}
 
-					if (dstX >= s_str.width)
-					{
-						break;
-					}
-					luma = lumaRow[px & 7];
-					r = NativeSTR_Sat8(luma + rAdd);
-					g = NativeSTR_Sat8(luma - gSub);
-					b = NativeSTR_Sat8(luma + bAdd);
-					s_str.rgb555[dstY * s_str.width + dstX] = (u16)((r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10));
-				}
+	if (!inside)
+	{
+		for (y = 0; (y < 16) && ((baseY + y) < s_str.height); y++)
+		{
+			for (x = 0; (x < 16) && ((baseX + x) < width); x++)
+			{
+				s_str.rgb555[((baseY + y) * width) + baseX + x] = edge[(y * 16) + x];
 			}
 		}
 	}
@@ -691,6 +891,7 @@ internal s32 NativeSTR_DecodeFrame(void)
 		return 0;
 	}
 
+	NativeSTR_InitAcShort();
 	NativeSTR_InitBits(&br, s_str.frameData, s_str.frameSize, 8);
 
 	codedWidth = (s_str.width + 15) & ~15;

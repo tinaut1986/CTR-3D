@@ -3,8 +3,9 @@
  * nothing but opaque poly prims, emits packet -> merge bin directly, skipping
  * the GrVertex/split path. Byte-parity with the normal path is the design
  * invariant (see DirectEmit_WalkNode). A node with any draw-env prim,
- * non-poly prim, semi-trans poly, TF_16_BIT textured poly (framebuffer
- * feedback), or malformed tiling stays on the normal path. PC: count-only,
+ * non-poly prim or malformed tiling stays on the normal path, and so do the
+ * marked screen-copy tiles. Semi-transparent polys of the 3D view have their
+ * own walker (FxDirect_*, below). PC: count-only,
  * TryNode always returns 0.
  *
  * This file is part of the main.c unity TU and is included AFTER
@@ -36,6 +37,13 @@
 int g_dbg_directEmit = 1;
 #else
 int g_dbg_directEmit = 0;
+#endif
+
+#ifdef __3DS__
+/* Effects of the 3D view (smoke, sparks, shadows, tyres, skid marks, the heat
+ * warp) straight to their vertex lists. dumpreq `fxdirect`. */
+int g_dbg_fxDirect = 1;
+global_variable u32 s_fxDirectNodes;
 #endif
 
 /* Node-skip reasons, one per node (first disqualifier wins). */
@@ -117,6 +125,7 @@ force_inline int DirectEmit_WalkNodeImpl(const u32 *words, u32 len, int emit, in
 
 #ifdef __3DS__
 	float ofsX = 0.0f, ofsY = 0.0f;
+	bool feedback = false; /* the last prim samples the page being drawn */
 
 	if (emit)
 	{
@@ -178,6 +187,16 @@ force_inline int DirectEmit_WalkNodeImpl(const u32 *words, u32 len, int emit, in
 			 * the POLY_FT/GT struct layout. */
 			if (textured && (GetTPageFormat((int)(s16)(uvw[1] >> 16)) == TF_16_BIT))
 			{
+#ifdef __3DS__
+				/* The heat warp (game/Torch.c): the picture it samples is the
+				 * renderer's capture of the last frame, so the only thing the
+				 * packet path adds is the barrier, made below. The marked tiles
+				 * (clock blur, pause picture) are not plain polys. */
+				const u32 pads = quadPrim ? ((uvw[2] >> 16) | (uvw[3] & 0xFFFF0000u)) : 0;
+
+				if (!g_dbg_fxDirect || (quadPrim && !gouraud && ((pads == ((u32)NATIVE_FBBLUR_MARK1 | ((u32)NATIVE_FBBLUR_MARK2 << 16))) ||
+				                                                 (pads == ((u32)NATIVE_PAUSEBG_MARK1 | ((u32)NATIVE_PAUSEBG_MARK2 << 16))))))
+#endif
 				return DEMIT_SKIP_FMT16;
 			}
 
@@ -215,6 +234,14 @@ force_inline int DirectEmit_WalkNodeImpl(const u32 *words, u32 len, int emit, in
 				if (textured)
 				{
 					activeDrawEnv.tpage = rawTPage;
+				}
+				if (!isNullFT3)
+				{
+					feedback = textured && NativeGpu_TPageOverlapsActiveDrawPage((int)rawTPage);
+					if (feedback)
+					{
+						NativeGpu_PrepareFramebufferFeedback((int)rawTPage);
+					}
 				}
 
 				/* One stamp per prim, unconditionally -- the normal path's
@@ -473,10 +500,12 @@ force_inline int DirectEmit_WalkNodeImpl(const u32 *words, u32 len, int emit, in
 #ifdef __3DS__
 	if (emit)
 	{
-		/* Every fast-path prim is non-feedback, and AddSplit's non-feedback
-		 * branch clears this flag per prim -- keep the feedback-run state
-		 * machine seeing the same sequence it would have. */
-		s_gpu.framebufferFeedbackRunActive = false;
+		/* AddSplit clears this flag for every prim that is not feedback -- keep
+		 * the feedback-run state machine seeing the same sequence. */
+		if (!feedback)
+		{
+			s_gpu.framebufferFeedbackRunActive = false;
+		}
 	}
 #endif
 
@@ -572,10 +601,265 @@ int g_dbg_hudDirect = 1;
 #define HUDDIRECT_MAP 2
 global_variable int s_hudDirectOff;
 
+/*
+ * HUD nodes repeat: from one frame to the next only a few digits, the needle and the
+ * map's dots change. A node that was emitted before with the same words and the same
+ * state gets the triangles it got then, as long as the texture cells they read still
+ * hold the same texels (HudMemo_CellsFresh: the checks N3DS_FindOrDecode* make).
+ * dumpreq `hudmemo` toggles it; `hudmemo 2` does the work anyway and compares.
+ */
+int g_dbg_hudMemo = 1;
+#define HUDMEMO_ENTRIES 224
+#define HUDMEMO_BUCKETS 1024
+#define HUDMEMO_WORDS 16
+#define HUDMEMO_TRIS 6
+#define HUDMEMO_CELLS 4
+
+typedef struct
+{
+	s16 page, clut;
+	s16 cell;
+	s16 pageCell, clutCellA, clutCellB; /* VRAM cells whose writes make it stale */
+	u8 sub, view, format, tileX, tileY;
+} HudMemoCell;
+
+/* Triangles in a row of one state. */
+typedef struct
+{
+	s16 box[4];
+	u8 blend, textured, atlas, tris;
+} HudMemoRun;
+
+typedef struct
+{
+	u32 words[HUDMEMO_WORDS];
+	u32 lastFrame;
+	u32 stateGen;
+	u32 stamp;     /* evictions + VRAM writes when the cells were last checked */
+	u16 bucket;
+	s16 tpageOut;
+	u8 len;        /* 0 = free */
+	u8 group, topCopy, blendIn;
+	u8 tpageSet;   /* it leaves a texture page of its own */
+	u8 dtdSet, dtdOut; /* a draw-mode word was in it */
+	u8 prims;      /* depth stamps it takes */
+	u8 uiPrims;    /* of them, drawn ones */
+	u8 numTris, numCells, numRuns;
+	HudMemoRun runs[HUDMEMO_TRIS];
+	HudMemoCell cells[HUDMEMO_CELLS];
+	N3DS_Vertex tris[HUDMEMO_TRIS][3];
+} HudMemoEntry;
+
+global_variable HudMemoEntry s_hudMemo[HUDMEMO_ENTRIES];
+global_variable u8 s_hudMemoIdx[HUDMEMO_BUCKETS]; /* entry + 1, 0 = none */
+global_variable int s_hudMemoNext;
+global_variable HudMemoEntry *s_hudMemoRec; /* being recorded */
+global_variable int s_hudMemoRecOk;
+global_variable struct
+{
+	float edge[3], ofsX, ofsY;
+	int margin;
+} s_hudMemoState;
+global_variable u32 s_hudMemoStateGen = 1;
+
 /* The bottom lists were drawn and emptied (N3DS_DrawBottomPass). */
 internal void NativeHudDirect_NextFrame(void)
 {
 	s_hudDirectOff = 0;
+}
+
+/* The state, beside a node's words, that its vertices depend on: one number for it. */
+internal u32 HudMemo_StateGen(void)
+{
+	extern void N3DS_UiEdgeState(float state[3]);
+	extern int NativeWide_CullMarginX(int rectW);
+	float edge[3], ofsX, ofsY;
+	const int margin = NativeWide_CullMarginX(512);
+
+	N3DS_UiEdgeState(edge);
+	DrawEnvOffset(&ofsX, &ofsY);
+	if ((edge[0] != s_hudMemoState.edge[0]) || (edge[1] != s_hudMemoState.edge[1]) || (edge[2] != s_hudMemoState.edge[2]) || (ofsX != s_hudMemoState.ofsX) ||
+	    (ofsY != s_hudMemoState.ofsY) || (margin != s_hudMemoState.margin))
+	{
+		s_hudMemoState.edge[0] = edge[0];
+		s_hudMemoState.edge[1] = edge[1];
+		s_hudMemoState.edge[2] = edge[2];
+		s_hudMemoState.ofsX = ofsX;
+		s_hudMemoState.ofsY = ofsY;
+		s_hudMemoState.margin = margin;
+		s_hudMemoStateGen++;
+	}
+	return s_hudMemoStateGen;
+}
+
+force_inline u32 HudMemo_Stamp(void)
+{
+	return s_decodeCacheEvictions + s_subPageCacheEvictions + s_vramDirtyBumps;
+}
+
+/* Every cell of the entry still holds what it held: mark them used this frame. */
+internal int HudMemo_CellsFresh(HudMemoEntry *e)
+{
+	const u32 stamp = HudMemo_Stamp();
+	int i;
+
+	if (e->stamp != stamp)
+	{
+		for (i = 0; i < e->numCells; i++)
+		{
+			const HudMemoCell *m = &e->cells[i];
+			const u32 pageGen = s_vramCellGen[m->pageCell], genA = s_vramCellGen[m->clutCellA], genB = s_vramCellGen[m->clutCellB];
+
+			if (m->sub)
+			{
+				const N3DS_SubPageCacheEntry *c = &s_subPageCache[m->cell];
+
+				if (!c->used || (c->page != m->page) || (c->clut != m->clut) || (c->format != (TexFormat)m->format) || (c->view != m->view) ||
+				    (c->tileX != m->tileX) || (c->tileY != m->tileY) || (c->pageGen != pageGen) || (c->clutGenA != genA) || (c->clutGenB != genB))
+				{
+					return 0;
+				}
+			}
+			else
+			{
+				const N3DS_DecodeCacheEntry *c = &s_decodeCache[m->cell];
+
+				if (!c->used || (c->page != m->page) || (c->clut != m->clut) || (c->format != (TexFormat)m->format) || (c->view != m->view) ||
+				    (c->pageGen != pageGen) || (c->clutGenA != genA) || (c->clutGenB != genB))
+				{
+					return 0;
+				}
+			}
+		}
+		e->stamp = stamp;
+	}
+	for (i = 0; i < e->numCells; i++)
+	{
+		if (e->cells[i].sub)
+		{
+			N3DS_SubPageCacheEntry *c = &s_subPageCache[e->cells[i].cell];
+
+			s_subPageFrameTouchedCells += (c->lastUsedFrame != s_frameCounter);
+			c->lastUsedFrame = s_frameCounter;
+		}
+		else
+		{
+			N3DS_DecodeCacheEntry *c = &s_decodeCache[e->cells[i].cell];
+
+			s_frameTouchedCells += (c->lastUsedFrame != s_frameCounter);
+			c->lastUsedFrame = s_frameCounter;
+		}
+	}
+	return 1;
+}
+
+/* While a node is recorded: the cell the last N3DS_ResolveTriangleTexture answered with. */
+internal void HudMemo_NoteCell(s16 page, s16 clut, TexFormat format, N3DS_TexView view, int minU, int minV)
+{
+	HudMemoEntry *e = s_hudMemoRec;
+	const int sub = (s_resolveTiles == (N3DS_SUBPAGE_DIM / 8));
+	const int pageX = (page & 0xF) * 64, pageY = (page & 0x10) ? 256 : 0;
+	const int clutX = (clut & 0x3F) * 16, clutY = clut >> 6;
+	const int tileX = sub ? (minU / N3DS_SUBPAGE_DIM) : 0;
+	const int pageCell = N3DS_VRAMCellIndex(pageX + (tileX * 64), pageY + minV);
+	HudMemoCell *m;
+	int i;
+
+	if (e == NULL)
+	{
+		return;
+	}
+	for (i = 0; i < e->numCells; i++)
+	{
+		if ((e->cells[i].cell == s_resolveCell) && (e->cells[i].sub == sub) && (e->cells[i].pageCell == pageCell))
+		{
+			return;
+		}
+	}
+	if (e->numCells >= HUDMEMO_CELLS)
+	{
+		s_hudMemoRecOk = 0;
+		return;
+	}
+	m = &e->cells[e->numCells++];
+	m->page = page;
+	m->clut = clut;
+	m->cell = (s16)s_resolveCell;
+	m->pageCell = (s16)pageCell;
+	m->clutCellA = (s16)N3DS_VRAMCellIndex(clutX, clutY);
+	m->clutCellB = (s16)N3DS_VRAMCellIndex(clutX + 255, clutY);
+	m->sub = (u8)sub;
+	m->view = (u8)view;
+	m->format = (u8)format;
+	m->tileX = (u8)tileX;
+	m->tileY = (u8)(sub ? (minV / N3DS_SUBPAGE_DIM) : 0);
+}
+
+/* While a node is recorded: a triangle it draws. */
+internal void HudMemo_NoteTri(int blend, int textured, int atlas, const N3DS_Vertex *tri, const s16 *box)
+{
+	HudMemoEntry *e = s_hudMemoRec;
+	HudMemoRun *run = &e->runs[e->numRuns - 1];
+
+	if (e->numTris >= HUDMEMO_TRIS)
+	{
+		s_hudMemoRecOk = 0;
+		return;
+	}
+	if ((e->numRuns == 0) || (run->blend != blend) || (run->textured != textured) || (run->atlas != atlas))
+	{
+		run = &e->runs[e->numRuns++];
+		memcpy(run->box, box, sizeof(run->box));
+		run->blend = (u8)blend;
+		run->textured = (u8)textured;
+		run->atlas = (u8)atlas;
+		run->tris = 0;
+	}
+	run->box[0] = MIN(run->box[0], box[0]);
+	run->box[1] = MIN(run->box[1], box[1]);
+	run->box[2] = MAX(run->box[2], box[2]);
+	run->box[3] = MAX(run->box[3], box[3]);
+	run->tris++;
+	memcpy(e->tris[e->numTris++], tri, sizeof(e->tris[0]));
+}
+
+force_inline u32 HudMemo_Bucket(const u32 *words, u32 len, int group)
+{
+	u32 h = (len << 8) | (u32)group;
+	u32 i;
+
+	for (i = 0; i < len; i++)
+	{
+		h = ((h << 5) | (h >> 27)) ^ words[i];
+		h *= 0x9E3779B1u;
+	}
+	return h >> 22; /* HUDMEMO_BUCKETS */
+}
+
+/* A free entry, or the oldest-placed one that this frame and the last did not use. */
+internal HudMemoEntry *HudMemo_Take(u32 bucket)
+{
+	int tries;
+
+	for (tries = 0; tries < 32; tries++)
+	{
+		HudMemoEntry *e = &s_hudMemo[s_hudMemoNext];
+		const int idx = s_hudMemoNext;
+
+		s_hudMemoNext = (s_hudMemoNext + 1) % HUDMEMO_ENTRIES;
+		if ((e->len != 0) && ((s_frameCounter - e->lastFrame) <= 1u))
+		{
+			continue;
+		}
+		if ((e->len != 0) && (s_hudMemoIdx[e->bucket] == (u8)(idx + 1)))
+		{
+			s_hudMemoIdx[e->bucket] = 0;
+		}
+		e->len = 0;
+		e->bucket = (u16)bucket;
+		return e;
+	}
+	return NULL;
 }
 
 /* What the parse path advances for one primitive of the UI band. */
@@ -587,6 +871,11 @@ force_inline void HudDirect_CountPrim(void)
 	NativeGpu_RecordContentAdvance();
 	s_pktUiOrdinal++;
 	s_pktDepth.suppressed2d++;
+	if (s_hudMemoRec != NULL)
+	{
+		s_hudMemoRec->prims++;
+		s_hudMemoRec->uiPrims++;
+	}
 }
 
 force_inline s16 HudDirect_Z(int group)
@@ -603,6 +892,71 @@ force_inline s16 HudDirect_X(int x)
 	return (s16)N3DS_UiEdgeExtend((int)(s16)NativeWide_UiShiftX(x));
 }
 
+/*
+ * The top screen keeps its own copy of the HUD while it is not only below (AUTO-HIDE
+ * off, or another tab up), and of retail's map: the same rules as
+ * NativeRenderer_DrawTriangles. The list's rows 5..8 and its highlight bar exist
+ * below only.
+ */
+internal int HudDirect_TopCopy(void)
+{
+	const int group = s_uihudNodeGroup;
+
+	if (group != 0)
+	{
+		return (group != N3DS_BTMH_G_LISTX) && (group != N3DS_BTMH_G_LISTBAR) && !N3DS_BottomUi_HudBelowWanted();
+	}
+	return g_dbg_mapBoth && ((g_dbg_mapBoth >= 2) || NativeGpu_UiMapRetailTop());
+}
+
+/* `count` vertices of one state (whole triangles) to the bottom list of their group,
+ * and to the top screen's ordered UI list (at the UI's pinned depth) when it keeps a
+ * copy. box: theirs. */
+internal void HudDirect_AppendRun(int group, int blend, int textured, int atlas, const N3DS_Vertex *verts, int count, const s16 *box, int topCopy)
+{
+	N3DS_Vertex *dst;
+	int k;
+
+	if (group != 0)
+	{
+		if ((dst = N3DS_LaneAdd(&s_btmhLanes, group, blend, textured, atlas, box, count)) != NULL)
+		{
+			memcpy(dst, verts, (size_t)count * sizeof(*dst));
+		}
+	}
+	else
+	{
+		for (k = 0; k < count; k += 3)
+		{
+			if ((dst = N3DS_BtmMapAppend(blend, textured, atlas)) != NULL)
+			{
+				memcpy(dst, &verts[k], 3 * sizeof(*dst));
+			}
+		}
+	}
+	if (topCopy && ((dst = N3DS_LaneAdd(&s_uiLanes, 0, blend, textured, atlas, box, count)) != NULL))
+	{
+		for (k = 0; k < count; k++)
+		{
+			dst[k] = verts[k];
+			dst[k].z = (s16)(0xFFFFu - 32768);
+			dst[k].w = (s16)(0xFFFFu - 32768);
+		}
+	}
+}
+
+internal void HudDirect_Append(int group, int blend, int textured, int atlas, const N3DS_Vertex *tri, int topCopy)
+{
+	const s16 box[4] = {(s16)MIN3(tri[0].x, tri[1].x, tri[2].x), (s16)MIN3(tri[0].y, tri[1].y, tri[2].y), (s16)MAX3(tri[0].x, tri[1].x, tri[2].x),
+	                    (s16)MAX3(tri[0].y, tri[1].y, tri[2].y)};
+
+	if (s_hudMemoRec != NULL)
+	{
+		HudMemo_NoteTri(blend, textured, atlas, tri, box);
+	}
+	HudDirect_AppendRun(group, blend, textured, atlas, tri, 3, box, topCopy);
+}
+
 /* LINE_F2 / F3 / F4 / G2 (the speedometer): the one-pixel-wide quads of
  * LineSwapSourceVerts + MakeLineArray. */
 internal u32 HudDirect_EmitLine(const u32 *words, u32 len, int emit)
@@ -615,6 +969,7 @@ internal u32 HudDirect_EmitLine(const u32 *words, u32 len, int emit)
 	const int blend = (code & 2u) ? (int)GET_TPAGE_BLEND(activeDrawEnv.tpage) : 0;
 	const s16 z = HudDirect_Z(group);
 	const u32 primLen = gouraud ? 4u : ((lines == 1) ? 3u : (u32)(lines + 3));
+	const int topCopy = emit && HudDirect_TopCopy();
 	float ofsX, ofsY;
 	int i, k;
 
@@ -634,7 +989,6 @@ internal u32 HudDirect_EmitLine(const u32 *words, u32 len, int emit)
 		u32 ca = words[0], cb = gouraud ? words[2] : words[0];
 		int x0 = (int)(s16)a, y0 = (int)(s16)(a >> 16), x1 = (int)(s16)b, y1 = (int)(s16)(b >> 16);
 		N3DS_Vertex q[4]; /* the corners in triangle order: 0,1,2 and 1,2,3 */
-		N3DS_Vertex *dst;
 
 		if ((x0 > x1) || ((y0 > y1) && (x0 == x1)))
 		{
@@ -677,13 +1031,7 @@ internal u32 HudDirect_EmitLine(const u32 *words, u32 len, int emit)
 		}
 		for (k = 0; k < 2; k++)
 		{
-			dst = (group != 0) ? N3DS_BtmHudAppend(group, blend, 0, N3DS_WHITE_ATLAS) : N3DS_BtmMapAppend(blend, 0, N3DS_WHITE_ATLAS);
-			if (dst != NULL)
-			{
-				dst[0] = q[k];
-				dst[1] = q[k + 1];
-				dst[2] = q[k + 2];
-			}
+			HudDirect_Append(group, blend, 0, N3DS_WHITE_ATLAS, &q[k], topCopy);
 		}
 	}
 	return primLen;
@@ -702,6 +1050,7 @@ internal u32 HudDirect_EmitPoly(const u32 *words, u32 len, int emit)
 	const int numVerts = quad ? 4 : 3;
 	const int numTris = quad ? 2 : 1;
 	const u32 primLen = 1u + ((u32)numVerts * (textured ? 2u : 1u)) + (gouraud ? (u32)(numVerts - 1) : 0u);
+	const int topCopy = emit && HudDirect_TopCopy();
 	u32 xy[4], rgb[4];
 	u32 uvw[4] = {0, 0, 0, 0};
 	N3DS_Vertex sv[4];
@@ -761,6 +1110,10 @@ internal u32 HudDirect_EmitPoly(const u32 *words, u32 len, int emit)
 	if (textured)
 	{
 		activeDrawEnv.tpage = (s16)tpage;
+		if (s_hudMemoRec != NULL)
+		{
+			s_hudMemoRec->tpageSet = 1;
+		}
 	}
 	HudDirect_CountPrim();
 	z = HudDirect_Z(group);
@@ -806,7 +1159,7 @@ internal u32 HudDirect_EmitPoly(const u32 *words, u32 len, int emit)
 		for (t = 0; t < numTris; t++)
 		{
 			const GrVertex *tri = &tv[t];
-			N3DS_Vertex *dst;
+			N3DS_Vertex dst[3];
 			int k;
 
 			if (textured)
@@ -815,6 +1168,8 @@ internal u32 HudDirect_EmitPoly(const u32 *words, u32 len, int emit)
 				if ((t == 0) || !oneTile)
 				{
 					N3DS_ResolveTriangleTexture(&tri[0], &tri[1], &tri[2], GetTPageBase(tpage), (s16)(uvw[0] >> 16), fmt, view, &atlas, &pbU, &pbV, &oU, &oV);
+					HudMemo_NoteCell(GetTPageBase(tpage), (s16)(uvw[0] >> 16), fmt, view, MIN3(tri[0].u, tri[1].u, tri[2].u),
+					                 MIN3(tri[0].v, tri[1].v, tri[2].v));
 				}
 				if (pass != 0)
 				{
@@ -830,11 +1185,6 @@ internal u32 HudDirect_EmitPoly(const u32 *words, u32 len, int emit)
 				}
 			}
 			drawn |= 1 << t;
-			dst = (group != 0) ? N3DS_BtmHudAppend(group, passBlend, textured, atlas) : N3DS_BtmMapAppend(passBlend, textured, atlas);
-			if (dst == NULL)
-			{
-				continue;
-			}
 			dst[0] = sv[t];
 			dst[1] = sv[t + 1];
 			dst[2] = sv[t + 2];
@@ -856,6 +1206,7 @@ internal u32 HudDirect_EmitPoly(const u32 *words, u32 len, int emit)
 					dst[k].v = (s16)((2047 - ((pbV + ((int)tri[k].v - oV)) << 1)) + (((int)tri[k].v == insetV) ? 2 : 0));
 				}
 			}
+			HudDirect_Append(group, passBlend, textured, atlas, dst, topCopy);
 		}
 	}
 	return primLen;
@@ -887,6 +1238,12 @@ internal int HudDirect_Walk(const u32 *words, u32 len, int emit)
 				NativeGpu_RecordContentAdvance();
 				activeDrawEnv.tpage = (words[w] & 0x1FF);
 				activeDrawEnv.dtd = (words[w] >> 9) & 1;
+				if (s_hudMemoRec != NULL)
+				{
+					s_hudMemoRec->prims++;
+					s_hudMemoRec->tpageSet = 1;
+					s_hudMemoRec->dtdSet = 1;
+				}
 			}
 			n = 1;
 		}
@@ -898,6 +1255,10 @@ internal int HudDirect_Walk(const u32 *words, u32 len, int emit)
 				(void)NativeGpu_NextDepthStamp();
 				s_gpu.emitOrdinal++;
 				NativeGpu_RecordContentAdvance();
+				if (s_hudMemoRec != NULL)
+				{
+					s_hudMemoRec->prims++;
+				}
 			}
 			n = 1;
 		}
@@ -915,6 +1276,77 @@ internal int HudDirect_Walk(const u32 *words, u32 len, int emit)
 	return 1;
 }
 
+/* The node as it was emitted before, or NULL. `bucket` out: where to keep it. */
+internal HudMemoEntry *HudMemo_Find(const u32 *words, u32 len, int topCopy, u32 stateGen, u32 *bucket)
+{
+	HudMemoEntry *e;
+	u32 i;
+
+	*bucket = HudMemo_Bucket(words, len, s_uihudNodeGroup);
+	if (s_hudMemoIdx[*bucket] == 0)
+	{
+		return NULL;
+	}
+	e = &s_hudMemo[s_hudMemoIdx[*bucket] - 1];
+	if ((e->len != len) || (e->stateGen != stateGen) || (e->group != (u8)s_uihudNodeGroup) || (e->topCopy != (u8)topCopy) ||
+	    (e->blendIn != (u8)GET_TPAGE_BLEND(activeDrawEnv.tpage)))
+	{
+		return NULL;
+	}
+	for (i = 0; i < len; i++)
+	{
+		if (e->words[i] != words[i])
+		{
+			return NULL;
+		}
+	}
+	if (!HudMemo_CellsFresh(e))
+	{
+		s_hudMemoStale++;
+		return NULL;
+	}
+	return e;
+}
+
+/* What HudDirect_Walk did for it, again. */
+internal void HudMemo_Replay(HudMemoEntry *e)
+{
+	const N3DS_Vertex *verts = e->tris[0];
+	int i;
+
+	e->lastFrame = s_frameCounter;
+	if (e->prims > 0)
+	{
+		s_gpu.emitOrdinal += (u32)(e->prims - 1);
+		(void)NativeGpu_NextDepthStamp();
+		s_pktDepthStamps += (u32)(e->prims - 1);
+		s_gpu.emitOrdinal++;
+		NativeGpu_RecordContentAdvance();
+	}
+	if (e->uiPrims > 0)
+	{
+		s_gpu.framebufferFeedbackRunActive = false;
+		s_pktUiOrdinal += e->uiPrims;
+		s_pktDepth.suppressed2d += e->uiPrims;
+	}
+	if (e->tpageSet)
+	{
+		activeDrawEnv.tpage = e->tpageOut;
+	}
+	if (e->dtdSet)
+	{
+		activeDrawEnv.dtd = e->dtdOut;
+	}
+	for (i = 0; i < e->numRuns; i++)
+	{
+		const HudMemoRun *run = &e->runs[i];
+
+		HudDirect_AppendRun(e->group, run->blend, run->textured, run->atlas, verts, run->tris * 3, run->box, e->topCopy);
+		verts += run->tris * 3;
+	}
+	s_hudMemoHits++;
+}
+
 /* A node of the bottom lists: 1 when it was emitted here. */
 internal int HudDirect_TryNode(const u32 *words, u32 len)
 {
@@ -928,15 +1360,362 @@ internal int HudDirect_TryNode(const u32 *words, u32 len)
 #ifdef CTR_INTERNAL
 	    && (s_triDumpFile == NULL)
 #endif
-	    && HudDirect_Walk(words, len, 0))
+	)
 	{
-		(void)HudDirect_Walk(words, len, 1);
-		s_hudDirectNodes++;
-		return 1;
+		const int topCopy = HudDirect_TopCopy();
+		const int memo = g_dbg_hudMemo && (len <= HUDMEMO_WORDS);
+		const u32 stateGen = memo ? HudMemo_StateGen() : 0;
+		const u32 blendIn = GET_TPAGE_BLEND(activeDrawEnv.tpage);
+		u32 bucket = 0;
+		HudMemoEntry *e = memo ? HudMemo_Find(words, len, topCopy, stateGen, &bucket) : NULL;
+
+		if ((e != NULL) || HudDirect_Walk(words, len, 0))
+		{
+			/* The top screen's list is shared with the UI that goes by packet: what is
+			 * waiting goes in first, or this would land under it. */
+			if (topCopy && NativeGpu_HasPendingSplits())
+			{
+				DrawAllSplits();
+			}
+			s_hudDirectNodes++;
+#ifdef CTR_INTERNAL
+			if ((e != NULL) && (g_dbg_hudMemo == 2))
+			{
+				static HudMemoEntry chk;
+
+				chk = *e;
+				chk.prims = chk.uiPrims = chk.tpageSet = chk.dtdSet = chk.numTris = chk.numCells = chk.numRuns = 0;
+				s_hudMemoRecOk = 1;
+				s_hudMemoRec = &chk;
+				(void)HudDirect_Walk(words, len, 1);
+				s_hudMemoRec = NULL;
+				e->lastFrame = s_frameCounter;
+				s_hudMemoHits++;
+				if (!s_hudMemoRecOk || (chk.prims != e->prims) || (chk.uiPrims != e->uiPrims) || (chk.numTris != e->numTris) || (chk.tpageSet != e->tpageSet) ||
+				    (chk.dtdSet != e->dtdSet) || (e->tpageSet && ((s16)activeDrawEnv.tpage != e->tpageOut)) ||
+				    (e->dtdSet && (activeDrawEnv.dtd != e->dtdOut)) || (chk.numRuns != e->numRuns) ||
+				    (memcmp(chk.runs, e->runs, e->numRuns * sizeof(e->runs[0])) != 0) || (memcmp(chk.tris, e->tris, e->numTris * sizeof(e->tris[0])) != 0))
+				{
+					s_hudMemoWrong++;
+				}
+				return 1;
+			}
+#endif
+			if (e != NULL)
+			{
+				HudMemo_Replay(e);
+				return 1;
+			}
+			e = memo ? HudMemo_Take(bucket) : NULL;
+			if (e != NULL)
+			{
+				e->prims = e->uiPrims = e->tpageSet = e->dtdSet = e->numTris = e->numCells = e->numRuns = 0;
+				s_hudMemoRecOk = 1;
+				s_hudMemoRec = e;
+			}
+			(void)HudDirect_Walk(words, len, 1);
+			s_hudMemoRec = NULL;
+			if ((e != NULL) && s_hudMemoRecOk)
+			{
+				memcpy(e->words, words, len * sizeof(u32));
+				e->len = (u8)len;
+				e->group = (u8)s_uihudNodeGroup;
+				e->topCopy = (u8)topCopy;
+				e->blendIn = (u8)blendIn;
+				e->tpageOut = (s16)activeDrawEnv.tpage;
+				e->dtdOut = (u8)activeDrawEnv.dtd;
+				e->stateGen = stateGen;
+				e->stamp = HudMemo_Stamp();
+				e->lastFrame = s_frameCounter;
+				s_hudMemoIdx[bucket] = (u8)((e - s_hudMemo) + 1);
+				s_hudMemoStores++;
+			}
+			return 1;
+		}
 	}
 	s_hudDirectOff |= list;
 	s_hudPacketNodes++;
 	return 0;
+}
+#endif
+
+#ifdef __3DS__
+/*
+ * Semi-transparent polys of the 3D view -> the open blend run.
+ *
+ * By packet each one is a split of its own, converted to GrVertex and walked by
+ * DrawTriangles twice (PS1 semi-transparency is per texel: PASS1 the opaque ones,
+ * PASS2 the blended ones). Here its vertices are written once, and only to the
+ * passes with something to show. The blend run is ordered: packets waiting in the
+ * splits are drawn first, so both paths land in walk order.
+ *
+ * The player's own exhaust is held for after the model pass, as its splits are
+ * (NativeGpu_CaptureDeferredSmoke).
+ */
+#define FXDIRECT_SMOKE_TRIS 256
+typedef struct
+{
+	N3DS_Vertex v[3];
+	u8 blend, untextured, atlas;
+} FxDirectTri;
+global_variable FxDirectTri s_fxSmoke[FXDIRECT_SMOKE_TRIS];
+global_variable int s_fxSmokeCount;
+
+/* One triangle where NativeRenderer_DrawTriangles would put it in a merged frame. */
+internal void FxDirect_Append(const N3DS_Vertex *tri, int blend, int untextured, int atlas)
+{
+	N3DS_Vertex *dst;
+
+	if (blend == 0)
+	{
+		const int bin = untextured ? N3DS_MERGE_UNTEX_BIN : atlas;
+
+		if ((s_mergeBinUsed[bin] + 3) > N3DS_MERGE_BIN_CAP_VERTS)
+		{
+			N3DS_MergeSpillBin(bin);
+		}
+		dst = &s_mergeBinVerts[bin][s_mergeBinUsed[bin]];
+		s_mergeBinUsed[bin] += 3;
+	}
+	else
+	{
+		if ((s_runVertCount > 0) && ((untextured != s_runUntextured) || (blend != s_runBlendMode)))
+		{
+			N3DS_MergeCloseBlendRun(N3DS_BLEND_CLOSE_STATE);
+		}
+		s_runUntextured = untextured;
+		s_runBlendMode = blend;
+		if ((atlas != s_runAtlas) || ((s_runVertCount + 3) > N3DS_MAX_RUN_VERTICES))
+		{
+			if ((atlas != s_runAtlas) && (s_runVertCount > 0))
+			{
+				s_atlasSwitchFlushes++;
+			}
+			N3DS_MergeCloseBlendRun(N3DS_BLEND_CLOSE_ATLAS);
+			s_runAtlas = atlas;
+		}
+		dst = &s_convertScratch[s_runVertCount];
+		s_runVertCount += 3;
+	}
+	dst[0] = tri[0];
+	dst[1] = tri[1];
+	dst[2] = tri[2];
+}
+
+/* Before NativeGpu_DrawDeferredSmoke, which draws what went by packet. */
+internal void NativeFxDirect_DrawSmoke(void)
+{
+	int i;
+
+	for (i = 0; i < s_fxSmokeCount; i++)
+	{
+		FxDirect_Append(s_fxSmoke[i].v, s_fxSmoke[i].blend, s_fxSmoke[i].untextured, s_fxSmoke[i].atlas);
+	}
+	s_fxSmokeCount = 0;
+}
+
+/* One poly at words[0]: its length, or 0 (nothing done) when it is not one this
+ * path draws. Checks only without `emit`. */
+internal u32 FxDirect_EmitPoly(const u32 *words, u32 len, int emit)
+{
+	const u32 code = words[0] >> 24;
+	const int gouraud = (code & 0x10u) != 0;
+	const int quad = (code & 0x08u) != 0;
+	const int textured = (code & 0x04u) != 0;
+	const int numVerts = quad ? 4 : 3;
+	const int numTris = quad ? 2 : 1;
+	const u32 primLen = 1u + ((u32)numVerts * (textured ? 2u : 1u)) + (gouraud ? (u32)(numVerts - 1) : 0u);
+	u32 xy[4], rgb[4];
+	u32 uvw[4] = {0, 0, 0, 0};
+	N3DS_Vertex sv[4];
+	GrVertex tv[4];
+	u16 stamp, depth[4], par[4];
+	float ofsX, ofsY;
+	u32 c = 1;
+	int v, t, pass, tpage, blend, smoke, oneTile = 0;
+	TexFormat fmt = TF_4_BIT;
+
+	if ((code < 0x20u) || (code > 0x3Fu) || ((code & 2u) == 0) || (primLen > len))
+	{
+		return 0;
+	}
+	rgb[0] = words[0];
+	for (v = 0; v < numVerts; v++)
+	{
+		if (v > 0)
+		{
+			rgb[v] = gouraud ? words[c++] : rgb[0];
+		}
+		xy[v] = words[c++];
+		if (textured)
+		{
+			uvw[v] = words[c++];
+		}
+	}
+	tpage = textured ? (int)(s16)(uvw[1] >> 16) : activeDrawEnv.tpage;
+	if (!emit)
+	{
+		if (textured)
+		{
+			return (GetTPageFormat(tpage) == TF_16_BIT) || (!quad && !gouraud && (xy[0] == 0xFFFFFFFFu) && (xy[1] == 0xFFFFFFFFu) && (xy[2] == 0xFFFFFFFFu))
+			           ? 0
+			           : primLen;
+		}
+		if (!gouraud && quad)
+		{
+			/* May be a fill of the view (a fade), which the wide window stretches
+			 * (NativeWide_ExtendFlatFill): left to the parser. */
+			const int dx = (int)(s16)xy[3] - (int)(s16)xy[0], dy = (int)(s16)(xy[3] >> 16) - (int)(s16)(xy[0] >> 16);
+			const int ex = (int)(s16)xy[2] - (int)(s16)xy[1], ey = (int)(s16)(xy[2] >> 16) - (int)(s16)(xy[1] >> 16);
+
+			if ((abs(dx) >= 128) || (abs(ex) >= 128) || (abs(dy) >= 54) || (abs(ey) >= 54))
+			{
+				return 0;
+			}
+		}
+		return primLen;
+	}
+
+	if (textured)
+	{
+		activeDrawEnv.tpage = (s16)tpage;
+		fmt = GetTPageFormat(tpage);
+	}
+	/* Quads only, as the parser: address-keyed, by the packet's own tag. */
+	smoke = quad && !gouraud && g_dbg_smokeDefer && NativeGpu_IsSmokePacket((uintptr_t)(words - P_LEN));
+	s_gpu.framebufferFeedbackRunActive = false;
+	{
+		const int resolved = PacketDepth_ResolvePacked(xy, numVerts, &stamp, depth, par);
+		const u16 ordinal = NativeGpu_NextDepthStamp();
+
+		s_gpu.emitOrdinal++;
+		NativeGpu_RecordContentAdvance();
+		if (!resolved)
+		{
+			for (v = 0; v < numVerts; v++)
+			{
+				depth[v] = ordinal;
+				par[v] = ordinal;
+			}
+		}
+	}
+	DrawEnvOffset(&ofsX, &ofsY);
+	for (v = 0; v < numVerts; v++)
+	{
+		sv[v].x = (s16)((float)(s16)(xy[v] & 0xFFFFu) + ofsX);
+		sv[v].y = (s16)((float)(s16)(xy[v] >> 16) + ofsY);
+		sv[v].z = (s16)((int)depth[v] - 32768);
+		sv[v].w = (s16)((int)par[v] - 32768);
+		sv[v].u = (s16)(((N3DS_WHITE_CELL_X * N3DS_DECODE_TEXTURE_DIM + (N3DS_DECODE_TEXTURE_DIM / 2)) << 1) + 1);
+		sv[v].v = (s16)(2047 - ((N3DS_WHITE_CELL_Y * N3DS_DECODE_TEXTURE_DIM + (N3DS_DECODE_TEXTURE_DIM / 2)) << 1));
+		if (!gouraud && ((code & 1u) != 0))
+		{
+			sv[v].r = sv[v].g = sv[v].b = 128;
+		}
+		else
+		{
+			sv[v].r = (u8)rgb[v];
+			sv[v].g = (u8)(rgb[v] >> 8);
+			sv[v].b = (u8)(rgb[v] >> 16);
+		}
+		sv[v]._pad = 0;
+		tv[v].u = (u8)uvw[v];
+		tv[v].v = (u8)(uvw[v] >> 8);
+	}
+
+	if (textured && quad)
+	{
+		const u32 tile = ((uvw[0] ^ uvw[1]) | (uvw[0] ^ uvw[2]) | (uvw[0] ^ uvw[3])) & 0xC0C0u;
+
+		oneTile = (tile == 0) && !g_dbg_disableSubPage;
+	}
+	blend = (int)GET_TPAGE_BLEND(tpage);
+	for (pass = textured ? 1 : 2; pass <= 2; pass++)
+	{
+		const int passBlend = (pass == 1) ? 0 : blend;
+		int atlas = N3DS_WHITE_ATLAS, pbU = 0, pbV = 0, oU = 0, oV = 0;
+
+		for (t = 0; t < numTris; t++)
+		{
+			const GrVertex *tri = &tv[t];
+			N3DS_Vertex out[3];
+			int k;
+
+			if (textured)
+			{
+				/* A quad inside one 64x64 tile has one cell for both triangles. */
+				if ((t == 0) || !oneTile)
+				{
+					N3DS_ResolveTriangleTexture(&tri[0], &tri[1], &tri[2], GetTPageBase(tpage), (s16)(uvw[0] >> 16), fmt,
+					                            (pass == 1) ? N3DS_TEXVIEW_PASS1 : N3DS_TEXVIEW_PASS2, &atlas, &pbU, &pbV, &oU, &oV);
+				}
+				if (g_dbg_skipEmptyPass)
+				{
+					const int minU = MIN3(tri[0].u, tri[1].u, tri[2].u), maxU = MAX3(tri[0].u, tri[1].u, tri[2].u);
+					const int minV = MIN3(tri[0].v, tri[1].v, tri[2].v), maxV = MAX3(tri[0].v, tri[1].v, tri[2].v);
+
+					if ((s_resolveBlocks & NativeTexBlocks_Footprint(minU - oU, minV - oV, maxU - oU, maxV - oV, s_resolveTiles)) == 0)
+					{
+						continue;
+					}
+				}
+			}
+			for (k = 0; k < 3; k++)
+			{
+				out[k] = sv[t + k];
+				if (textured)
+				{
+					out[k].u = (s16)(((pbU + ((int)tri[k].u - oU)) << 1) + 1);
+					out[k].v = (s16)(2047 - ((pbV + ((int)tri[k].v - oV)) << 1));
+				}
+			}
+			if (!smoke)
+			{
+				FxDirect_Append(out, passBlend, !textured, atlas);
+			}
+			else if (s_fxSmokeCount < FXDIRECT_SMOKE_TRIS)
+			{
+				FxDirectTri *held = &s_fxSmoke[s_fxSmokeCount++];
+
+				held->v[0] = out[0];
+				held->v[1] = out[1];
+				held->v[2] = out[2];
+				held->blend = (u8)passBlend;
+				held->untextured = (u8)!textured;
+				held->atlas = (u8)atlas;
+			}
+		}
+	}
+	return primLen;
+}
+
+/* A node of semi-transparent polys: 1 when it was emitted here. `active` is
+ * DirectEmit_NodeActive's (merged frame, not UI). */
+internal int FxDirect_TryNode(const u32 *words, u32 len)
+{
+	u32 w, n;
+
+	if (!g_dbg_fxDirect || !g_dbg_stPass1 || !g_dbg_stPass2 || !activeDrawEnv.dfe || (activeDrawEnv.clip.w <= 0) || (activeDrawEnv.clip.h <= 0) ||
+	    s_skyNodeActive || s_glowNodeActive || s_menubdNodeActive || GTECapture_NodeExempt() || (GTECapture_NodePaintNear() != 0))
+	{
+		return 0;
+	}
+	for (w = 0; w < len; w += n)
+	{
+		if ((n = FxDirect_EmitPoly(&words[w], len - w, 0)) == 0)
+		{
+			return 0;
+		}
+	}
+	if (NativeGpu_HasPendingSplits())
+	{
+		DrawAllSplits();
+	}
+	for (w = 0; w < len; w += FxDirect_EmitPoly(&words[w], len - w, 1))
+	{
+	}
+	s_fxDirectNodes++;
+	return 1;
 }
 #endif
 
@@ -982,6 +1761,10 @@ internal int NativeDirectEmit_TryNode(const u8 *packet, u32 tagLength)
 	{
 		const u32 code = words[0] >> 24;
 
+		if (((code & 0xE2u) == 0x22u) && FxDirect_TryNode(words, tagLength))
+		{
+			return 1;
+		}
 		if ((code >= 0x20u) && (code <= 0x3Fu))
 		{
 			const int numVerts = (code & 0x08u) ? 4 : 3;
