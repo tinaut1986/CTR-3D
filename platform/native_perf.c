@@ -32,7 +32,11 @@
 #define NATIVE_PERF_FRAME_CSV_NAME   "frame_times.csv"
 #define NATIVE_PERF_SUMMARY_NAME     "summary.txt"
 #define NATIVE_PERF_TOP_FRAME_COUNT  20
+#ifdef __vita__
+#define NATIVE_PERF_FLUSH_INTERVAL   1000000 // a write to the card can stop the game for a tenth of a second
+#else
 #define NATIVE_PERF_FLUSH_INTERVAL   120
+#endif
 #define NATIVE_PERF_FRAME_BUDGET_MS  (1000.0 / 30.0)
 #define NATIVE_PERF_FRAME_WARN_40_MS 40.0
 #define NATIVE_PERF_FRAME_WARN_50_MS 50.0
@@ -1289,6 +1293,9 @@ int NativePerf_ConfigureFromArgs(int argc, char **argv)
 		fprintf(stderr, "[CTR Perf] failed to open frame CSV: %s\n", s_csvPath);
 		return 1;
 	}
+#ifdef __vita__
+	setvbuf(s_csvFile, NULL, _IOFBF, 4 * 1024 * 1024);
+#endif
 
 	NativePerf_WriteCsvHeader(s_csvFile);
 	fflush(s_csvFile);

@@ -16,8 +16,8 @@ void NativeMenu_FilterPad(struct PlatformInputPadSnapshot *pad);
 void NativeMenu_Draw(void);
 /* The line at the bottom of the main menu that says how to open it. */
 void NativeMenu_DrawHint(uint32_t *ot);
-/* Every submitted frame: how long since the last one, and how much of that was waiting. */
-void NativeMenu_NoteFrame(uint64_t periodUs, uint64_t idleUs);
+/* Every submitted frame: how long since the last one, how much of that was waiting, and whether it was drawn. */
+void NativeMenu_NoteFrame(uint64_t periodUs, uint64_t idleUs, int drawn);
 /* The frame rate's text. 0 = it is off, or nothing measured yet. */
 int NativeMenu_FpsText(char *buf, int bufSize);
 

@@ -19,6 +19,9 @@
  *   out=PATH    prefix for the pictures and the sums (OUT.txt)
  *   turbo=1     do not wait for the vblank
  *   jitter=0    1 = burn a random time each frame
+ *   step=1      0 = not in step: the race may run at 60 fps, and so its sums mean nothing
+ *   hit=-1      what hits the first player every 300 race frames (include/platform/debug_items.h)
+ *   gpu=0       1 = wait for the GPU after each frame, to time it (Vita: framebuffer_flush_ms of --perf-dir)
  *   pause=0     race frame that presses START, and again 60 frames later; 0 = never
  *   track=1     0 = the track by packets (OpenGL resident builds), and with it the models
  *   models=1    0 = the models by packets
@@ -40,7 +43,7 @@ int g_nativeTurbo = 0;
 
 struct NativeMpTest
 {
-	int on, players, view, level, seed, bots, laps, finish, frames, shot, turbo, jitter, net, row, dirty, breakAt, bye, close, pause;
+	int on, players, view, level, seed, bots, laps, finish, frames, shot, turbo, jitter, net, row, dirty, breakAt, bye, close, pause, hit;
 	int state, menuFrames, raceFrames;
 	char out[200];
 	FILE *log;
@@ -84,6 +87,12 @@ void NativeMpTest_ConfigureFromArgs(int argc, char **argv)
 		s_mpTest.breakAt = NativeMpTest_Value(spec, "break=", 0);
 		s_mpTest.bye = NativeMpTest_Value(spec, "bye=", 0);
 		s_mpTest.pause = NativeMpTest_Value(spec, "pause=", 0);
+		s_mpTest.hit = NativeMpTest_Value(spec, "hit=", -1);
+		{
+			extern int g_dbg_gpuTime;
+
+			g_dbg_gpuTime = NativeMpTest_Value(spec, "gpu=", 0);
+		}
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 		{
 			extern int g_dbg_trackRender;
@@ -111,7 +120,7 @@ void NativeMpTest_ConfigureFromArgs(int argc, char **argv)
 		{
 			continue;
 		}
-		g_lockstep = 1;
+		g_lockstep = NativeMpTest_Value(spec, "step=", 1);
 		g_lockstepSeed = (u32)s_mpTest.seed;
 		g_ownView = s_mpTest.view;
 	}
@@ -349,6 +358,10 @@ int NativeMpTest_BeginFrame(void)
 	else if ((s_mpTest.state == 1) && (gGT->levelID == s_mpTest.level) && (sdata->Loading.stage == LOAD_IDLE) && (sdata->mainGameState == 3))
 	{
 		s_mpTest.state = 2;
+		if (!g_lockstep)
+		{
+			sdata->ptrActiveMenu = NULL; // the main menu's, that this race did not go through: it keeps the game at 30
+		}
 	}
 
 	if (s_mpTest.state == 2)
@@ -377,7 +390,15 @@ int NativeMpTest_BeginFrame(void)
 			NativeAudio_TakeMixStats(&soundMs, &mixMs, &worstUs, &late);
 			Platform_Log("[AUDIO] frame=%d sound=%dms mix=%dms worst=%dus late=%d\n", s_mpTest.raceFrames, soundMs, mixMs, worstUs, late);
 #endif
+#ifndef __vita__ /* a write to the card can stop the game for a tenth of a second */
 			fflush(s_mpTest.log);
+#endif
+		}
+		if ((s_mpTest.hit >= 0) && ((s_mpTest.raceFrames % 300) == 299))
+		{
+			extern int g_dbg_hitItem;
+
+			g_dbg_hitItem = s_mpTest.hit;
 		}
 		if ((s_mpTest.shot > 0) && (s_mpTest.raceFrames > 0) && ((s_mpTest.raceFrames % s_mpTest.shot) == 0))
 		{

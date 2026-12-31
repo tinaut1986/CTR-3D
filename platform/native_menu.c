@@ -49,6 +49,7 @@ enum
 	MENUROW_RESUME,
 	MENUROW_NET,
 	MENUROW_FPS,
+	MENUROW_SIXTY,
 	MENUROW_DEBUG,
 	MENUROW_BACK,
 	MENUROW_HOST,
@@ -179,6 +180,17 @@ internal u16 NativeMenu_Script(void)
 
 /* ---- what is kept between games ------------------------------------------ */
 
+/* The pacer's FRAME SKIP: 0 = 60 where the game allows it and the machine can, 1 = 30, as the original. */
+internal int NativeMenu_Sixty(void)
+{
+	return g_dbg_frameCap != 1;
+}
+
+internal void NativeMenu_SetSixty(int on)
+{
+	g_dbg_frameCap = on ? 0 : 1;
+}
+
 internal void NativeMenu_LoadOnce(void)
 {
 	static int s_loaded;
@@ -213,6 +225,10 @@ internal void NativeMenu_LoadOnce(void)
 		{
 			s_menuShowFps = value != 0;
 		}
+		else if (strcmp(name, "fps60") == 0)
+		{
+			NativeMenu_SetSixty(value != 0);
+		}
 	}
 	fclose(file);
 }
@@ -226,31 +242,34 @@ internal void NativeMenu_Save(void)
 	file = fopen(path, "w");
 	if (file != NULL)
 	{
-		fprintf(file, "showfps %d\n", s_menuShowFps);
+		fprintf(file, "showfps %d\nfps60 %d\n", s_menuShowFps, NativeMenu_Sixty());
 		fclose(file);
 	}
 }
 
 /* ---- the frame rate ------------------------------------------------------ */
 
-void NativeMenu_NoteFrame(uint64_t periodUs, uint64_t idleUs)
+void NativeMenu_NoteFrame(uint64_t periodUs, uint64_t idleUs, int drawn)
 {
 	static uint64_t s_period;
 	static uint64_t s_work;
 	static int s_frames;
+	static int s_drawn;
 
 	s_period += periodUs;
 	s_work += (periodUs > idleUs) ? (periodUs - idleUs) : 0;
 	s_frames++;
+	s_drawn += drawn != 0;
 	if (s_period < MENU_FPS_WINDOW_US)
 	{
 		return;
 	}
-	s_menuFpsX10 = (int)((((uint64_t)s_frames * 10000000u) + (s_period / 2)) / s_period);
+	s_menuFpsX10 = (int)((((uint64_t)s_drawn * 10000000u) + (s_period / 2)) / s_period);
 	s_menuWorkUs = (int)(s_work / (uint64_t)s_frames);
 	s_period = 0;
 	s_work = 0;
 	s_frames = 0;
+	s_drawn = 0;
 }
 
 int NativeMenu_FpsText(char *buf, int bufSize)
@@ -495,6 +514,7 @@ internal void NativeMenu_Build(const struct NetPlayStatus *status)
 	default:
 		NativeMenu_AddText(MENUROW_RESUME, MENU_TR("RESUME", "CONTINUAR"));
 		NativeMenu_AddText(MENUROW_NET, MENU_TR("MULTIPLAYER", "MULTIJUGADOR"));
+		NativeMenu_AddValue(MENUROW_SIXTY, "60 FPS", NativeMenu_OnOff(NativeMenu_Sixty()));
 		NativeMenu_AddValue(MENUROW_FPS, MENU_TR("SHOW FPS", "MOSTRAR FPS"), NativeMenu_OnOff(s_menuShowFps));
 #if defined(CTR_INTERNAL)
 		NativeMenu_AddText(MENUROW_DEBUG, MENU_TR("DEBUG", "DEPURACION"));
@@ -555,6 +575,10 @@ internal int NativeMenu_Change(int action, int step)
 	{
 	case MENUROW_FPS:
 		s_menuShowFps ^= 1;
+		NativeMenu_Save();
+		return 1;
+	case MENUROW_SIXTY:
+		NativeMenu_SetSixty(!NativeMenu_Sixty());
 		NativeMenu_Save();
 		return 1;
 #if defined(CTR_INTERNAL)

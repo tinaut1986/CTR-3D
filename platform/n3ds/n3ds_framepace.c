@@ -79,7 +79,11 @@ int g_dbg_frameCap = 0;
  * the context allows it (interval 1) and the deadline clock skips the draws
  * the console cannot afford, so the picture shows whatever rate the console
  * gives (35, 41, ...) at full game speed. 0: the older 60 / 30 stepping. */
+#if defined(__3DS__) || defined(N3DS_PACE_HOST_TEST)
 int g_dbg_autoSim = 0;
+#else
+int g_dbg_autoSim = 1;
+#endif
 
 static int s_paceVbl = 2;         /* the AUTO cap's current flip interval: 1, 2 or 3 */
 static int s_paceStereoOff = 0;   /* AUTO stereo dropped the right eye */

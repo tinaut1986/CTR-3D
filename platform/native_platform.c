@@ -968,8 +968,14 @@ internal u64 Native_CounterFromMicroseconds(u64 freq, u64 microseconds)
 
 internal void Native_AdvanceVBlankTarget(void)
 {
+#ifdef __vita__
+	/* Its screen's own rate, 59.94: at 60 there would be a picture too many every 16 seconds. */
+	const u64 freq = SDL_GetPerformanceFrequency() * 1001;
+	const u64 hz = NATIVE_VSYNC_HZ * 1000;
+#else
 	const u64 freq = SDL_GetPerformanceFrequency();
 	const u64 hz = NATIVE_VSYNC_HZ;
+#endif
 
 	s_nextVBlankCounter += freq / hz;
 	s_vblankRemainder += freq % hz;
@@ -1303,17 +1309,36 @@ int Platform_GetVBlankCount(void)
 
 /* Emulated vblanks between the last two submits (Platform_FlipVBlanks). The
  * game's 60 fps logic (game/MAIN/MainFps60.c) runs a frame at 60 Hz after a
- * frame that took 1. Only the 3DS ever shows a frame for a single vblank. */
+ * frame that took 1. */
 global_variable int s_paceLastFlipVBlank = -1;
 global_variable int s_paceLastFrameVBlanks = 2;
 
+#if !defined(__3DS__)
+/* The 3DS's pacing, without what only that console has: a second eye, and a slower model. */
+int g_dbg_stereo = 0;
+
+int N3DS_FramePaceOldClass(void)
+{
+	return 0;
+}
+
+unsigned N3DS_FramePaceRightEyeUs(int *stereo)
+{
+	*stereo = 0;
+	return 0;
+}
+
+void N3DS_DebugLog(const char *msg)
+{
+	Platform_Log("%s\n", msg);
+}
+
+#include "n3ds/n3ds_framepace.c"
+#endif
+
 int Platform_LastFrameVBlanks(void)
 {
-#if defined(__3DS__)
 	return s_paceLastFrameVBlanks;
-#else
-	return 2;
-#endif
 }
 
 /* The retail loading stage, for instruments outside the game TUs (the disc
@@ -1334,14 +1359,40 @@ int Platform_FlipVBlanks(void)
 		const int d = s_nativeVBlankCount - s_paceLastFlipVBlank;
 
 		s_paceLastFrameVBlanks = (d < 1) ? 1 : d;
-#if defined(__3DS__)
 		s_paceLastFrameVBlanks = N3DS_FramePaceLastFrameVBlanks(s_paceLastFrameVBlanks);
-#endif
 	}
 	s_paceLastFlipVBlank = s_nativeVBlankCount;
 	s_paceLastFlipCounter = now;
 	s_paceIdleCounter = 0;
-#if defined(__3DS__)
+#if !defined(__3DS__)
+	if (last != 0)
+	{
+		const u64 freq = SDL_GetPerformanceFrequency();
+
+		NativeMenu_NoteFrame(((now - last) * 1000000u) / freq, (idle * 1000000u) / freq, !N3DS_FramePaceSkipDraw());
+	}
+#if defined(CTR_INTERNAL)
+	{
+		static int s_paceLogVBlank;
+
+		if ((s_nativeVBlankCount - s_paceLogVBlank) >= (5 * NATIVE_VSYNC_HZ))
+		{
+			char line[400];
+
+			s_paceLogVBlank = s_nativeVBlankCount;
+			N3DS_FramePaceFormat(line, (int)sizeof(line));
+			Platform_Log("%s\n", line);
+		}
+	}
+	if (NativeReplayScheduler_IsActive())
+	{
+		/* A replay keeps the vblanks of each frame, not the clock that chose them. */
+		s_paceLastFrameVBlanks = 2;
+		s_paceSkipNow = 0;
+		return 2;
+	}
+#endif
+#endif
 	if (last != 0)
 	{
 		const u64 freq = SDL_GetPerformanceFrequency();
@@ -1356,24 +1407,11 @@ int Platform_FlipVBlanks(void)
 	Native_CatchUpDueVBlanks();
 	N3DS_FramePaceNextFlip();
 	return N3DS_FramePaceWaitVBlanks();
-#else
-	if (last != 0)
-	{
-		const u64 freq = SDL_GetPerformanceFrequency();
-
-		NativeMenu_NoteFrame(((now - last) * 1000000u) / freq, (idle * 1000000u) / freq);
-	}
-	return 2;
-#endif
 }
 
 int Platform_SkipDraw(void)
 {
-#if defined(__3DS__)
 	return N3DS_FramePaceSkipDraw();
-#else
-	return 0;
-#endif
 }
 
 void Platform_WaitUntilVBlank(int targetVBlank)
