@@ -372,8 +372,10 @@ void MainFrame_RenderFrame(struct GameTracker *gGT, struct GamepadSystem *gGamep
 #if defined(__3DS__)
 			DecalFont_DrawLineOT(&fpsStr[0], 226, 4, FONT_SMALL, WHITE, (uint32_t *)gGT->otSwapchainDB[gGT->swapchainIndex]);
 #else
-			// With one screen the weapon is at the top: bottom centre is free.
-			DecalFont_DrawLineOT(&fpsStr[0], 0x100, 206, FONT_SMALL, JUSTIFY_CENTER | WHITE, (uint32_t *)gGT->otSwapchainDB[gGT->swapchainIndex]);
+			// With one screen the weapon has the top centre: between the time and it, and with more to say, at the bottom.
+			const int isLong = strlen(fpsStr) > 9;
+
+			DecalFont_DrawLineOT(&fpsStr[0], isLong ? 0x100 : 155, isLong ? 206 : 4, FONT_SMALL, JUSTIFY_CENTER | WHITE, (uint32_t *)gGT->otSwapchainDB[gGT->swapchainIndex]);
 #endif
 		}
 	}
