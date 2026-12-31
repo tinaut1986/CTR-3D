@@ -61,6 +61,7 @@ int NetPlay_InRound(void);
 /* Once per game frame, before the pads are read. Nonzero: a frame of the round. */
 int NetPlay_BeginFrame(void);
 void NetPlay_RaceStart(void); /* a level (or the menu) is about to start */
+void NetPlay_NoteWork(unsigned workUs); /* what the last frame took, without its waits */
 int NetPlay_VibratePad(int slot); /* the real pad for the rumble of a player, -1 = none */
 
 struct MenuRow;

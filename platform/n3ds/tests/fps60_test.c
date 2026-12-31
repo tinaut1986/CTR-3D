@@ -22,6 +22,7 @@ int LOAD_IsOpen_Podiums(void) { return 0; }
 int Platform_LastFrameVBlanks(void) { return s_lastVbl; }
 static int s_vblankCount;
 int g_lockstep = 0;
+int g_lockstep60 = 0;
 
 /* framepace.c's outside world */
 int g_dbg_stereo = 1;
@@ -196,9 +197,16 @@ static void test_switch_back(void)
 	s_gt.gameMode1 = 0;
 	game_frame(1);
 	CHECK(g_fps60Allowed == 1, "60 allowed again");
-	g_lockstep = 1; /* consoles in step: neither the logic nor the pacer goes to 60 */
+	g_lockstep = 1; /* consoles in step: the logic and the pacer follow the round, not this console */
 	game_frame(1);
-	CHECK((g_fps60 == 0) && (g_fps60Allowed == 0), "60 in lockstep");
+	CHECK((g_fps60 == 0) && (g_fps60Allowed == 0), "60 in a round at 30");
+	g_lockstep60 = 1;
+	game_frame(3);
+	CHECK((g_fps60 == 1) && (g_fps60Allowed == 1), "a slow console leaves the round's 60");
+	g_dbg_frameCap = 1;
+	CHECK(N3DS_FramePaceFlipVBlanks() == 1, "own option over the round's pace");
+	g_dbg_frameCap = 0;
+	g_lockstep60 = 0;
 	g_lockstep = 0;
 	game_frame(1);
 	printf("ok   60 -> 30 -> 60: 30 Hz world clock continuous; menus/pause stay 30\n");

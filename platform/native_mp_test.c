@@ -31,6 +31,8 @@
  *               game's own menus: row= picks the mode (0 VS, 1 battle, 2 arcade)
  *   dirty=0     1 = this process comes from another game (settings, unlocks)
  *   break=0     network frame that changes a driver only here: a desync
+ *   slow=0      network frame from which this process says, for 64 frames, that it cannot keep up with 60; outside
+ *               them it says that it can. 0 = what it measures
  *   bye=0       1 = say goodbye when closing
  *
  * OUT.txt has one line every 30 race frames with the sums of Lockstep_Hash;
@@ -43,7 +45,7 @@ int g_nativeTurbo = 0;
 
 struct NativeMpTest
 {
-	int on, players, view, level, seed, bots, laps, finish, frames, shot, turbo, jitter, net, row, dirty, breakAt, bye, close, pause, hit;
+	int on, players, view, level, seed, bots, laps, finish, frames, shot, turbo, jitter, net, row, dirty, breakAt, slow, bye, close, pause, hit;
 	int state, menuFrames, raceFrames;
 	char out[200];
 	FILE *log;
@@ -85,6 +87,7 @@ void NativeMpTest_ConfigureFromArgs(int argc, char **argv)
 		s_mpTest.row = NativeMpTest_Value(spec, "row=", 0);
 		s_mpTest.dirty = NativeMpTest_Value(spec, "dirty=", 0);
 		s_mpTest.breakAt = NativeMpTest_Value(spec, "break=", 0);
+		s_mpTest.slow = NativeMpTest_Value(spec, "slow=", 0);
 		s_mpTest.bye = NativeMpTest_Value(spec, "bye=", 0);
 		s_mpTest.pause = NativeMpTest_Value(spec, "pause=", 0);
 		s_mpTest.hit = NativeMpTest_Value(spec, "hit=", -1);
@@ -469,6 +472,15 @@ void NativeMpTest_NetPad(unsigned frame, int player, struct PlatformInputPadSnap
 		s_mpTest.raceFrames = sdata->frameCounter;
 		NativeMpTest_Drive(gGT, player, pad);
 	}
+}
+
+int NativeMpTest_NetSlow(unsigned frame, int slow)
+{
+	if (!s_mpTest.net || (s_mpTest.slow <= 0))
+	{
+		return slow;
+	}
+	return (frame >= (unsigned)s_mpTest.slow) && (frame < ((unsigned)s_mpTest.slow + 64u));
 }
 
 // After the pads of a network frame are known, on every process alike.
