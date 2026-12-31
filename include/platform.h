@@ -37,6 +37,10 @@ int Platform_LastFrameVBlanks(void);
  * the machine falls behind its deadline); the screen keeps the last picture.
  * Valid after Platform_FlipVBlanks, which decides it. */
 int Platform_SkipDraw(void);
+
+/* Milliseconds the game thread spent waiting for another console: the frame
+ * pace must not take them for work. */
+void Platform_NoteIdleMs(unsigned ms);
 void Platform_WaitUntilVBlank(int targetVBlank);
 void Platform_PollHostEvents(void);
 int Platform_PollInput(void);

@@ -54,6 +54,7 @@ void Fps60_Leave30(void);
 
 /* Main-loop hooks (MainMain / MainFrame_GameLogic / RenderSubmit). */
 struct GameTracker;
+void Fps60_Reset(void); /* the clocks as at power on: consoles in step start alike */
 void Fps60_BeginFrame(struct GameTracker *gGT); /* decide g_fps60 / g_fps60Full */
 void Fps60_AfterTimerTick(struct GameTracker *gGT); /* after timer++ and elapsedTimeMS */
 void Fps60_BeforeSubmit(struct GameTracker *gGT); /* g_fps60Allowed for the next flip */

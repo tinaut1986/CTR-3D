@@ -24,7 +24,7 @@
 
 #define NETPLAY_PORT        17427
 #define NETPLAY_MAGIC       0x4e525443u /* "CTRN" */
-#define NETPLAY_PROTOCOL    1
+#define NETPLAY_PROTOCOL    2
 #define NETPLAY_BUILD_SIZE  32
 #define NETPLAY_RING        128 /* numbered frames kept per player */
 #define NETPLAY_SEND_MAX    32  /* pads in one packet */
@@ -34,6 +34,12 @@
 #define NETPLAY_TIMEOUT_MS  12000 /* a console says nothing while a file loads */
 #define NETPLAY_RESEND_MS   15
 #define NETPLAY_MAX_RESTART 2
+/* The round's pace (g_lockstep60), see NetPlay_HostPace. */
+#define NETPLAY_LOAD_FRAMES 64
+#define NETPLAY_LOAD_US     16300u /* average work of a frame, skipped pictures included, that is too much for 60 */
+#define NETPLAY_SLOW_FRAMES 300    /* frames at 30 before 60 is tried again: 10 s, doubled each time */
+#define NETPLAY_SLOW_MAX    2400
+#define NETPLAY_FAST_FRAMES 3600   /* 60 held for a minute: the next fall is a first one */
 
 enum
 {
@@ -95,9 +101,13 @@ struct NetMsgStart
 	struct NetPlaySettings settings;
 };
 
+#define NETPAD_SIXTY 1 /* the host's pad: this frame is at the 60 Hz pace */
+#define NETPAD_SLOW  2 /* its console does not keep up with 60 */
+
 struct NetPad
 {
 	u8 id;
+	u8 pace;
 	u8 buttons[2];
 	u8 analog[4];
 };
@@ -163,6 +173,13 @@ struct NetPlay
 	u32 lastSend;
 	u32 pingMin;
 	u32 pingSamples;
+
+	u32 loadUs; /* this console's work since loadFrames was 0, at 60 */
+	u32 loadFrames;
+	int slow;
+	int sixty; /* host: the pace of the pads being made */
+	u32 paceFrame; /* host: the frame it last changed in */
+	u32 slowFrames;
 };
 
 global_variable struct NetPlay s_net;
@@ -451,6 +468,13 @@ internal void NetPlay_BeginRound(void)
 	s_net.delay = 2;
 	s_net.pingMin = ~0u;
 	s_net.pingSamples = 0;
+	s_net.loadUs = 0;
+	s_net.loadFrames = 0;
+	s_net.slow = 0;
+	s_net.sixty = 1;
+	s_net.paceFrame = 0;
+	s_net.slowFrames = NETPLAY_SLOW_FRAMES;
+	g_lockstep60 = 0;
 	s_net.lastHashFrame = 0;
 	memset(s_net.hashFrame, 0, sizeof(s_net.hashFrame));
 	memset(s_net.hash, 0, sizeof(s_net.hash));
@@ -1032,8 +1056,10 @@ internal void NetPlay_ReadOwnPad(void)
 #endif
 #if NETPLAY_SIM
 	NativeMpTest_NetPad(s_net.frame, s_net.status.self, &pad);
+	s_net.slow = NativeMpTest_NetSlow(s_net.frame, s_net.slow);
 #endif
 	net.id = pad.id;
+	net.pace = (u8)(((s_net.status.isHost && s_net.sixty) ? NETPAD_SIXTY : 0) | (s_net.slow ? NETPAD_SLOW : 0));
 	memcpy(net.buttons, pad.buttons, sizeof(net.buttons));
 	memcpy(net.analog, pad.analog, sizeof(net.analog));
 
@@ -1045,15 +1071,82 @@ internal void NetPlay_ReadOwnPad(void)
 	}
 }
 
+/*
+ * The pace travels in the pads, so every console changes it in the same frame.
+ * At 60 each console skips the pictures it has no time for, and the race keeps
+ * its speed. Only when one cannot even do that (NetPlay_NoteWork) does the host
+ * take the round down to 30, and tries 60 again later, each time later.
+ */
+extern int g_dbg_frameCap; /* n3ds_framepace.c: 1 = the player wants 30 */
+
+internal void NetPlay_HostPace(const struct NetPad *pads)
+{
+	int slow = 0;
+
+	for (int i = 0; i < s_net.status.players; i++)
+	{
+		slow |= (pads[i].pace & NETPAD_SLOW) != 0;
+	}
+	if (g_dbg_frameCap == 1)
+	{
+		s_net.sixty = 0; /* the host's own option: 30 */
+		return;
+	}
+	if (s_net.sixty && slow && g_lockstep60)
+	{
+		if ((s_net.frame - s_net.paceFrame) > NETPLAY_FAST_FRAMES)
+		{
+			s_net.slowFrames = NETPLAY_SLOW_FRAMES;
+		}
+		s_net.sixty = 0;
+		s_net.paceFrame = s_net.frame;
+		Platform_LogWarn("[CTR 3D] net: 30 fps from frame %u\n", (unsigned)s_net.frame);
+	}
+	else if (!s_net.sixty && ((s_net.frame - s_net.paceFrame) >= s_net.slowFrames))
+	{
+		s_net.sixty = 1;
+		s_net.paceFrame = s_net.frame;
+		s_net.slowFrames = ((s_net.slowFrames * 2u) > NETPLAY_SLOW_MAX) ? NETPLAY_SLOW_MAX : (s_net.slowFrames * 2u);
+		Platform_LogWarn("[CTR 3D] net: 60 fps from frame %u\n", (unsigned)s_net.frame);
+	}
+}
+
+void NetPlay_NoteWork(unsigned workUs)
+{
+	if (!s_net.running || !g_fps60 || (workUs > 250000u))
+	{
+		s_net.loadUs = 0;
+		s_net.loadFrames = 0;
+		s_net.slow = 0;
+		return;
+	}
+	s_net.loadUs += workUs;
+	s_net.loadFrames++;
+	if (s_net.loadFrames >= NETPLAY_LOAD_FRAMES)
+	{
+		s_net.slow = (s_net.loadUs / s_net.loadFrames) > NETPLAY_LOAD_US;
+#ifdef CTR_INTERNAL
+		if ((s_net.frame % 512u) < NETPLAY_LOAD_FRAMES)
+		{
+			Platform_LogWarn("[NETTRACE] %u work %u us a frame at 60\n", (unsigned)s_net.frame, (unsigned)(s_net.loadUs / s_net.loadFrames));
+		}
+#endif
+		s_net.loadUs = 0;
+		s_net.loadFrames = 0;
+	}
+}
+
 internal void NetPlay_AdjustDelay(void)
 {
+	/* 66 ms of delay at 30 and 50 at 60, plus the network's. */
+	const u32 frameMs = g_fps60 ? 17u : 33u;
 	int delay;
 
 	if (s_net.pingSamples < 64)
 	{
 		return;
 	}
-	delay = 2 + (int)((s_net.pingMin / 2u) / 33u);
+	delay = (g_fps60 ? 3 : 2) + (int)((s_net.pingMin / 2u) / frameMs);
 	s_net.delay = (delay > NETPLAY_MAX_DELAY) ? NETPLAY_MAX_DELAY : delay;
 	if (s_net.status.pingMs != (int)s_net.pingMin)
 	{
@@ -1126,7 +1219,13 @@ internal int NetPlay_RunFrame(void)
 	{
 		pads[i] = s_net.pads[i][s_net.frame % NETPLAY_RING];
 	}
+	Platform_NoteIdleMs(NetSock_Ms() - start);
 	NetPlay_InstallPads(pads);
+	g_lockstep60 = (pads[0].pace & NETPAD_SIXTY) != 0;
+	if (s_net.status.isHost)
+	{
+		NetPlay_HostPace(pads);
+	}
 #if NETPLAY_SIM
 	NativeMpTest_NetFrame(s_net.frame);
 #endif
@@ -1226,6 +1325,7 @@ void NetPlay_RaceStart(void)
 		s_net.leaving = 0;
 		g_ownView = -1;
 		g_lockstep = 0;
+		g_lockstep60 = 0;
 		Platform_InputClearInstalledPadSnapshots();
 		if (s_net.settingsReady)
 		{

@@ -1071,6 +1071,12 @@ global_variable u64 s_paceLastFlipCounter = 0;
 
 internal void Native_WaitUntilVBlankTargetBody(void);
 
+/* Time the game thread waited for another console: not work of this one. */
+void Platform_NoteIdleMs(unsigned ms)
+{
+	s_paceIdleCounter += ((u64)ms * SDL_GetPerformanceFrequency()) / 1000u;
+}
+
 internal void Native_WaitUntilVBlankTarget(void)
 {
 	const u64 t0 = SDL_GetPerformanceCounter();
@@ -1401,6 +1407,7 @@ int Platform_FlipVBlanks(void)
 		const u64 workUs = (freq != 0) ? ((work * 1000000) / freq) : 0;
 
 		N3DS_FramePaceNoteFrame((workUs > 0xFFFFFFFFull) ? 0xFFFFFFFFu : (unsigned)workUs);
+		NetPlay_NoteWork((workUs > 0xFFFFFFFFull) ? 0xFFFFFFFFu : (unsigned)workUs);
 	}
 	/* A frame given no wait never reached VSync(0): bring the count up to the
 	 * clock so the deadline sees real lateness. */

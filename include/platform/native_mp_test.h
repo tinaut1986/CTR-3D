@@ -10,6 +10,7 @@ int NativeMpTest_BeginFrame(void);
 // The same between processes (net=1): the pad of this one, and its log.
 struct PlatformInputPadSnapshot;
 void NativeMpTest_NetPad(unsigned frame, int player, struct PlatformInputPadSnapshot *pad);
+int NativeMpTest_NetSlow(unsigned frame, int slow);
 void NativeMpTest_NetFrame(unsigned frame);
 
 #endif
