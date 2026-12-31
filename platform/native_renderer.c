@@ -93,6 +93,7 @@ struct FrameCopy
 	GLuint framebuffer;
 	RECT16 rect;
 	int lazy; /* the VRAM does not have it yet */
+	int inPicture; /* s_feedbackTexture has it */
 	/* Cleared since, for when the VRAM gets it: the game clears its next picture's floor in here every frame. */
 	int clearCount;
 	struct
@@ -104,6 +105,11 @@ struct FrameCopy
 global_variable struct FrameCopy s_frameCopies[FRAME_COPY_COUNT];
 global_variable int s_lastFrameCopy;
 global_variable TextureID s_offscreenRenderTexture = (TextureID)-1;
+#if NATIVE_VRAM_COLOURS
+/* The picture so far at its place in a VRAM of its own, for what is drawn with it (torches, heat). */
+global_variable TextureID s_feedbackTexture;
+global_variable GLuint s_feedbackFramebuffer;
+#endif
 
 global_variable TextureID s_whiteTexture = (TextureID)-1;
 global_variable TextureID s_lastBoundTexture = (TextureID)-1;
@@ -347,6 +353,14 @@ void NativeRenderer_Shutdown(void)
 		NativeRenderer_DestroyTexture(s_frameCopies[i].texture);
 	}
 	NativeRenderer_DestroyTexture(s_offscreenRenderTexture);
+#if NATIVE_VRAM_COLOURS
+	if (s_feedbackTexture != 0)
+	{
+		glDeleteFramebuffers(1, &s_feedbackFramebuffer);
+		NativeRenderer_DestroyTexture(s_feedbackTexture);
+		s_feedbackTexture = 0;
+	}
+#endif
 }
 
 void NativeRenderer_UpdateSwapIntervalState(int swapInterval)
@@ -558,6 +572,7 @@ typedef struct
 	GLint psxDrawMaskSetLoc;
 	GLint psxTextureOutputStpLoc;
 	GLint psxBlendLoc;
+	GLint psxKeptLoc;
 	GLint screenLoc;
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 	GLint cameraLoc[5];
@@ -588,6 +603,7 @@ GLint u_psxSemiTransPassLoc;
 GLint u_psxDrawMaskSetLoc;
 GLint u_psxTextureOutputStpLoc;
 global_variable GLint s_psxBlendLoc;
+global_variable GLint s_psxKeptLoc = -1;
 global_variable GLint s_screenLoc = -1;
 
 // No integers: the Vita's compiler makes "precision lowp int" a fraction, and 1 / 2 is not 0.
@@ -665,23 +681,6 @@ global_variable GLint s_screenLoc = -1;
 	"		return color;\n"                                           \
 	"	}\n"
 
-// The Vita has no bilinear filtering: the test alone is a tenth of a frame of its GPU.
-#if NATIVE_VRAM_COLOURS
-#define GPU_PICK_SAMPLER ""
-#else
-#define GPU_PICK_SAMPLER "(bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : "
-#endif
-
-#if NATIVE_VRAM_COLOURS
-#define GPU_SAMPLERS \
-	"	vec4 nearestTextureSample(vec2 P) {\n" \
-	"		vec4 t = texelPSX(P, VRAM(v_uv));\n" \
-	"		float visible = step(0.001, dot(t, vec4(1.0)));\n" \
-	"		sampledStp = t.a;\n" \
-	"		if(discardForSemiTransPass(visible, sampledStp, visible - sampledStp)) { discard; }\n" \
-	"		return t;\n" \
-	"	}\n"
-#else
 #define GPU_SAMPLERS \
 	    "	vec2 samplePSX(vec2 tc) { return texelPSX(tc, VRAM((tc * vec2(TEXEL_WORDS, 1.0) + v_page_clut.xy) * c_VRAMTexel)); }\n" \
 	    "	const vec2 c_LUTTexel = vec2(1.0 / 256.0, 1.0 / 256.0);\n" \
@@ -732,7 +731,6 @@ global_variable GLint s_screenLoc = -1;
 	    "		t.w = 1.0 - t.w;\n" \
 	    "		return t;\n" \
 	    "	}\n"
-#endif
 
 #define GPU_FRAGMENT_SAMPLE_SHADER(bit)                                                                                                               \
 	GPU_FETCH_VRAM_FUNC                                                                                                                               \
@@ -744,7 +742,7 @@ global_variable GLint s_screenLoc = -1;
 	    "	float sampledStp = 0.0;\n"                                                                                                                  \
 	GPU_STP_PASS_FUNC GPU_SAMPLERS \
 	    "	void main() {\n"                                                                                                                            \
-	    "		vec4 color = " GPU_PICK_SAMPLER "nearestTextureSample(v_texcoord.xy);\n"                                                                       \
+	    "		vec4 color = (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"                                                                       \
 	    "		" FRAG_OUT " = dither(color * v_color);\n"                                                                                                    \
 	    "		" FRAG_OUT ".a = (psxDrawMaskSet != 0 || (psxTextureOutputStp != 0 && sampledStp >= 0.5)) ? 1.0 : 0.0;\n"                                     \
 	    "	}\n"
@@ -765,6 +763,54 @@ global_variable const char *gpu_shader_common = PSX_VARYING "vec4 v_texcoord;\n"
                                                 "	varying vec2 v_ditherCoord;\n"
                                                 "	varying float v_z;\n";
 
+#if NATIVE_VRAM_COLOURS
+/*
+ * Palettes and texels are colours already, and each kind of shader (NATIVE_SHADER_*) has only its own work. The smoke of
+ * eight karts is more than a screen of blended pixels: with the other shaders' tests and dither it was 18 ms of the Vita.
+ * There is no dither: the screen has 8 bits a colour.
+ * psxKept: which texels are drawn, by whether they show and by their STP bit (NativeRenderer_SetPSXTextureSemiTransPass).
+ */
+#define GPU_COLOUR_TEXEL \
+	"		vec4 t = texelPSX(v_texcoord.xy, VRAM(v_uv));\n" \
+	"		float stp = step(0.5, t.a);\n"
+#define GPU_COLOUR_KEPT "dot(vec2(step(0.001, dot(t, vec4(1.0))), stp), psxKept)"
+#define GPU_COLOUR_OUT \
+	"		" FRAG_OUT " = vec4(t.rgb * v_color.rgb, max(float(psxDrawMaskSet), float(psxTextureOutputStp) * stp));\n"
+#define GPU_COLOUR_BLEND_OUT(colour, kept) \
+	"		" FRAG_OUT " = vec4(clamp(" colour ", 0.0, 1.0) * (psxBlend.x * " kept "), psxBlend.y * " kept ");\n"
+
+#define GPU_COLOUR_SHADERS(bit)                                                                                     \
+	{GPU_FETCH_VRAM_FUNC GPU_SAMPLE_TEXTURE_##bit##BIT_FUNC                                                         \
+	 "	uniform int psxDrawMaskSet;\n"                                                                              \
+	 "	uniform int psxTextureOutputStp;\n"                                                                         \
+	 "	uniform vec2 psxKept;\n"                                                                                    \
+	 "	void main() {\n" GPU_COLOUR_TEXEL "		if(" GPU_COLOUR_KEPT " < 0.5) { discard; }\n" GPU_COLOUR_OUT "	}\n", \
+	 GPU_FETCH_VRAM_FUNC GPU_SAMPLE_TEXTURE_##bit##BIT_FUNC                                                         \
+	 "	uniform int psxDrawMaskSet;\n"                                                                              \
+	 "	uniform int psxTextureOutputStp;\n"                                                                         \
+	 "	void main() {\n" GPU_COLOUR_TEXEL GPU_COLOUR_OUT "	}\n",                                                   \
+	 GPU_FETCH_VRAM_FUNC GPU_SAMPLE_TEXTURE_##bit##BIT_FUNC                                                         \
+	 "	uniform vec2 psxBlend;\n"                                                                                   \
+	 "	uniform vec2 psxKept;\n"                                                                                    \
+	 "	void main() {\n" GPU_COLOUR_TEXEL "		float kept = " GPU_COLOUR_KEPT ";\n"                                  \
+	 GPU_COLOUR_BLEND_OUT("t.rgb * v_color.rgb", "kept") "	}\n"}
+
+#define GPU_COLOUR_RGBA                                     \
+	"	uniform sampler2D s_texture;\n"                      \
+	"	uniform vec2 texelSize;\n"                           \
+	"	vec3 colour() { return texture2D(s_texture, v_texcoord.xy * texelSize + texelSize * 0.5).rgb * v_color.rgb; }\n"
+#define GPU_COLOUR_RGBA_SOLID \
+	GPU_COLOUR_RGBA "	uniform int psxDrawMaskSet;\n	void main() { " FRAG_OUT " = vec4(colour(), float(psxDrawMaskSet)); }\n"
+
+// By TexFormat and by kind: any, solid, blend.
+global_variable const char *const s_colourShaders[4][3] = {
+    GPU_COLOUR_SHADERS(4),
+    GPU_COLOUR_SHADERS(8),
+    GPU_COLOUR_SHADERS(16),
+    {GPU_COLOUR_RGBA_SOLID, GPU_COLOUR_RGBA_SOLID,
+     GPU_COLOUR_RGBA "	uniform vec2 psxBlend;\n	void main() {\n" GPU_COLOUR_BLEND_OUT("colour()", "1.0") "	}\n"},
+};
+#else
 const char *gte_shader_4 = GPU_FRAGMENT_SAMPLE_SHADER(4);
 const char *gte_shader_8 = GPU_FRAGMENT_SAMPLE_SHADER(8);
 const char *gte_shader_16 = GPU_FRAGMENT_SAMPLE_SHADER(16);
@@ -777,6 +823,7 @@ const char *gte_shader_32_rgba = "	uniform sampler2D s_texture;\n"
                                  "		" FRAG_OUT " = dither(color * v_color);\n"
                                  "		" FRAG_OUT ".a = float(psxDrawMaskSet);\n"
                                  "	}\n";
+#endif
 
 // De-snapped variant reconstructs the GTE's discarded sub-pixel fraction from
 // a_extra.zw (GrVertex._p0/_p1, carried unnormalized -- see MakeVertexTriangle
@@ -1047,7 +1094,7 @@ internal ShaderID NativeRenderer_Shader_Compile(const char *source, const char *
 	}
 #endif
 	const char *vs_list_psx[] = {GLSL_HEADER_VERT, extra_vs_defines, gpu_shader_common, psxVertexShader};
-	const char *fs_list_psx[] = {GLSL_HEADER_FRAG, extra_fs_defines, gpu_shader_common, !s_compileTrack ? GPU_DITHERING : "	#define dither(color) (color)\n", source};
+	const char *fs_list_psx[] = {GLSL_HEADER_FRAG, extra_fs_defines, gpu_shader_common, (!s_compileTrack && !NATIVE_VRAM_COLOURS) ? GPU_DITHERING : "	#define dither(color) (color)\n", source};
 	const char *vs_list_src[] = {
 	    GLSL_HEADER_VERT,
 	    extra_vs_defines,
@@ -1184,6 +1231,7 @@ internal void NativeRenderer_CompilePSXShader(GTEShader *sh, const char *source,
 	sh->psxDrawMaskSetLoc = glGetUniformLocation(sh->shader, "psxDrawMaskSet");
 	sh->psxTextureOutputStpLoc = glGetUniformLocation(sh->shader, "psxTextureOutputStp");
 	sh->psxBlendLoc = glGetUniformLocation(sh->shader, "psxBlend");
+	sh->psxKeptLoc = glGetUniformLocation(sh->shader, "psxKept");
 	sh->screenLoc = glGetUniformLocation(sh->shader, "screen");
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 	sh->cameraLoc[0] = glGetUniformLocation(sh->shader, "cameraX");
@@ -1194,7 +1242,7 @@ internal void NativeRenderer_CompilePSXShader(GTEShader *sh, const char *source,
 #endif
 }
 
-#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT && !NATIVE_VRAM_COLOURS
 // A copy of a fragment shader with its "if(discardFor...) { discard; }" blanked.
 internal char *NativeRenderer_WithoutDiscard(const char *source)
 {
@@ -1242,10 +1290,17 @@ internal void NativeRenderer_InitialisePSXShaders(void)
 {
 	const char *sources[4];
 
+#if NATIVE_VRAM_COLOURS
+	for (int i = 0; i < 4; i++)
+	{
+		sources[i] = s_colourShaders[i][NATIVE_SHADER_ANY];
+	}
+#else
 	sources[TF_4_BIT] = gte_shader_4;
 	sources[TF_8_BIT] = gte_shader_8;
 	sources[TF_16_BIT] = gte_shader_16;
 	sources[TF_32_BIT_RGBA] = gte_shader_32_rgba;
+#endif
 	for (int i = 0; i < 4; i++)
 	{
 		NativeRenderer_CompilePSXShader(&s_gteShaders[0][0][i], sources[i], GTE_VERTEX_SHADER);
@@ -1256,8 +1311,13 @@ internal void NativeRenderer_InitialisePSXShaders(void)
 #if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
 	for (int i = 0; i < 4; i++)
 	{
+#if NATIVE_VRAM_COLOURS
+		const char *solid = s_colourShaders[i][NATIVE_SHADER_SOLID];
+		const char *blend = s_colourShaders[i][NATIVE_SHADER_BLEND];
+#else
 		char *solid = NativeRenderer_WithoutDiscard(sources[i]);
 		char *blend = NativeRenderer_ForBlending(sources[i]);
+#endif
 
 		for (int track = 0; track < 2; track++)
 		{
@@ -1277,8 +1337,10 @@ internal void NativeRenderer_InitialisePSXShaders(void)
 			NativeRenderer_CompilePSXShader(&shaders[NATIVE_SHADER_BLEND][i], (blend != NULL) ? blend : sources[i], vertexShader);
 		}
 #endif
+#if !NATIVE_VRAM_COLOURS
 		free(solid);
 		free(blend);
+#endif
 	}
 #endif
 }
@@ -1585,6 +1647,7 @@ void NativeRenderer_SetTexture(TextureID texture, TexFormat texFormat)
 	u_psxDrawMaskSetLoc = sh->psxDrawMaskSetLoc;
 	u_psxTextureOutputStpLoc = sh->psxTextureOutputStpLoc;
 	s_psxBlendLoc = sh->psxBlendLoc;
+	s_psxKeptLoc = sh->psxKeptLoc;
 	s_screenLoc = sh->screenLoc;
 
 	if (g_dbg_texturelessMode)
@@ -1617,7 +1680,8 @@ void NativeRenderer_SetTexture(TextureID texture, TexFormat texFormat)
 	glActiveTexture(GL_TEXTURE1);
 #if NATIVE_VRAM_COLOURS
 	// What has no texture is drawn with the white one.
-	glBindTexture(GL_TEXTURE_2D, (texture == s_vramTexture) ? s_vramColours[s_vramTextureIndex] : ((texture == s_trackAtlas) ? texture : s_whiteTexture));
+	// A picture of the screen is only read as colours.
+	glBindTexture(GL_TEXTURE_2D, (texture == s_feedbackTexture) ? texture : (texture == s_vramTexture) ? s_vramColours[s_vramTextureIndex] : ((texture == s_trackAtlas) ? texture : s_whiteTexture));
 #else
 	glBindTexture(GL_TEXTURE_2D, s_rgLutTexture);
 #endif
@@ -1643,6 +1707,11 @@ void NativeRenderer_SetPSXTextureSemiTransPass(int pass)
 	if (u_psxSemiTransPassLoc >= 0)
 	{
 		glUniform1i(u_psxSemiTransPassLoc, pass);
+	}
+	if (s_psxKeptLoc >= 0)
+	{
+		// All that show, those without the STP bit, those with it.
+		glUniform2f(s_psxKeptLoc, (pass == 2) ? 0.0f : 1.0f, (pass == 0) ? 0.0f : ((pass == 1) ? -1.0f : 1.0f));
 	}
 }
 
@@ -2126,8 +2195,26 @@ void NativeRenderer_SetOffscreenState(const RECT16 *offscreenRect, const DISPENV
 	}
 }
 
-internal void NativeRenderer_FrameCopyToVRAM(const struct FrameCopy *copy);
+internal void NativeRenderer_FrameCopyToVRAM(const struct FrameCopy *copy, int masked);
 internal struct FrameCopy *NativeRenderer_CopyFrame(int x, int y, int w, int h);
+
+internal int NativeRenderer_FrameCopyWaits(const struct FrameCopy *copy, int x, int y, int w, int h)
+{
+	return copy->lazy && (x < (copy->rect.x + copy->rect.w)) && (copy->rect.x < (x + w)) && (y < (copy->rect.y + copy->rect.h)) &&
+	       (copy->rect.y < (y + h));
+}
+
+int NativeRenderer_WaitingFrameCopies(int x, int y, int w, int h)
+{
+	for (int i = 0; i < FRAME_COPY_COUNT; i++)
+	{
+		if (NativeRenderer_FrameCopyWaits(&s_frameCopies[i], x, y, w, h))
+		{
+			return 1;
+		}
+	}
+	return 0;
+}
 
 /*
  * The finished frames go back into the PS1 VRAM only when something wants them from there: reading each one back and
@@ -2135,18 +2222,23 @@ internal struct FrameCopy *NativeRenderer_CopyFrame(int x, int y, int w, int h);
  */
 void NativeRenderer_NeedFrameCopies(int x, int y, int w, int h)
 {
+	NativeRenderer_NeedFrameCopiesMasked(x, y, w, h, 0);
+}
+
+// Masked: with the mask bit of each pixel set (NativeRenderer_FinishedFrameTexture).
+void NativeRenderer_NeedFrameCopiesMasked(int x, int y, int w, int h, int masked)
+{
 	for (int i = 0; i < FRAME_COPY_COUNT; i++)
 	{
 		struct FrameCopy *copy = &s_frameCopies[i];
 
-		if (copy->lazy && (x < (copy->rect.x + copy->rect.w)) && (copy->rect.x < (x + w)) && (y < (copy->rect.y + copy->rect.h)) &&
-		    (copy->rect.y < (y + h)))
+		if (NativeRenderer_FrameCopyWaits(copy, x, y, w, h))
 		{
 			copy->lazy = 0;
 #ifdef __vita__
 			glFinish();
 #endif
-			NativeRenderer_FrameCopyToVRAM(copy);
+			NativeRenderer_FrameCopyToVRAM(copy, masked);
 		}
 	}
 }
@@ -2159,9 +2251,95 @@ void NativeRenderer_StoreFrameBuffer(int x, int y, int w, int h)
 #ifdef __vita__
 	glFinish();
 #endif
-	NativeRenderer_FrameCopyToVRAM(copy);
+	NativeRenderer_FrameCopyToVRAM(copy, 0);
 	NativePerf_EndScope(NATIVE_PERF_BUCKET_FRAMEBUFFER_STORE);
 }
+
+#if NATIVE_VRAM_COLOURS
+/*
+ * The picture so far as a texture with the VRAM's layout, for 16-bit faces that read the page they are drawn on. Nothing
+ * leaves the GPU: through the VRAM each of them took the Vita some 30 ms.
+ */
+internal void NativeRenderer_BlitFeedback(GLuint from, int x0, int y0, int x1, int y1, int x, int y, int w, int h, int masked)
+{
+	if (s_feedbackTexture == 0)
+	{
+		glGenTextures(1, &s_feedbackTexture);
+		glBindTexture(GL_TEXTURE_2D, s_feedbackTexture);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, VRAM_WIDTH, VRAM_HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		glGenFramebuffers(1, &s_feedbackFramebuffer);
+		glBindFramebuffer(GL_FRAMEBUFFER, s_feedbackFramebuffer);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_feedbackTexture, 0);
+	}
+	NativePerf_BeginScope(NATIVE_PERF_BUCKET_FRAMEBUFFER_BLIT);
+	glDisable(GL_SCISSOR_TEST);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_feedbackFramebuffer);
+	glBlitFramebuffer(x0, y0, x1, y1, x, y, x + w, y + h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glBindTexture(GL_TEXTURE_2D, s_feedbackTexture);
+#ifdef __vita__
+	{
+		extern void Vita_GlAlphaIsOne(int one);
+		Vita_GlAlphaIsOne(masked);
+	}
+#else
+	glTexParameteri(GL_TEXTURE_2D, 0x8E45 /* GL_TEXTURE_SWIZZLE_A, not in every header */, masked ? GL_ONE : GL_ALPHA);
+#endif
+	s_previousScissorState = 0;
+	s_lastBoundTexture = (TextureID)-1;
+	NativePerf_EndScope(NATIVE_PERF_BUCKET_FRAMEBUFFER_BLIT);
+}
+
+TextureID NativeRenderer_FeedbackTexture(int x, int y, int w, int h)
+{
+	for (int i = 0; i < FRAME_COPY_COUNT; i++)
+	{
+		if ((s_frameCopies[i].rect.x == x) && (s_frameCopies[i].rect.y == y))
+		{
+			s_frameCopies[i].inPicture = 0;
+		}
+	}
+	// GL's rows go up, the VRAM's down.
+	NativeRenderer_BlitFeedback(0, s_presentViewport.x, s_presentViewport.y + s_presentViewport.h, s_presentViewport.x + s_presentViewport.w,
+	                            s_presentViewport.y, x, y, w, h, 0);
+	return s_feedbackTexture;
+}
+
+/*
+ * The same for a finished frame that the VRAM does not have yet (the clock's blur). 0 = it is not one, or not all of it.
+ * Its mask bits are all set, as the PS1 has them: the white flash sets them and each blurred frame hands them on. The
+ * screen here does not keep them (NATIVE_SHADER_BLEND), and without them a pixel would be the old one, not half of it.
+ */
+TextureID NativeRenderer_FinishedFrameTexture(int x, int y, int w, int h)
+{
+	for (int i = 0; i < FRAME_COPY_COUNT; i++)
+	{
+		struct FrameCopy *copy = &s_frameCopies[i];
+
+		if (copy->lazy && (copy->clearCount == 0) && (x >= copy->rect.x) && (y >= copy->rect.y) && ((x + w) <= (copy->rect.x + copy->rect.w)) &&
+		    ((y + h) <= (copy->rect.y + copy->rect.h)))
+		{
+			if (!copy->inPicture)
+			{
+				NativeRenderer_BlitFeedback(copy->framebuffer, 0, 0, copy->rect.w, copy->rect.h, copy->rect.x, copy->rect.y, copy->rect.w,
+				                            copy->rect.h, 1);
+				copy->inPicture = 1;
+			}
+			return s_feedbackTexture;
+		}
+	}
+	return 0;
+}
+#else
+TextureID NativeRenderer_FeedbackTexture(int x, int y, int w, int h)
+{
+	NativeRenderer_StoreFrameBuffer(x, y, w, h);
+	return NativeRenderer_GetVRAMTexture();
+}
+#endif
 
 // The end of a frame.
 void NativeRenderer_StoreFinishedFrame(int x, int y, int w, int h)
@@ -2189,6 +2367,7 @@ internal struct FrameCopy *NativeRenderer_CopyFrame(int x, int y, int w, int h)
 		NativeRenderer_NeedFrameCopies(copy->rect.x, copy->rect.y, copy->rect.w, copy->rect.h);
 	}
 	copy->lazy = 0;
+	copy->inPicture = 0;
 	copy->clearCount = 0;
 
 	NativePerf_BeginScope(NATIVE_PERF_BUCKET_FRAMEBUFFER_STORE);
@@ -2237,7 +2416,7 @@ internal struct FrameCopy *NativeRenderer_CopyFrame(int x, int y, int w, int h)
 }
 
 // Into the CPU's VRAM and its texture.
-internal void NativeRenderer_FrameCopyToVRAM(const struct FrameCopy *copy)
+internal void NativeRenderer_FrameCopyToVRAM(const struct FrameCopy *copy, int masked)
 {
 	const int x = copy->rect.x, y = copy->rect.y, w = copy->rect.w, h = copy->rect.h;
 
@@ -2262,6 +2441,13 @@ internal void NativeRenderer_FrameCopyToVRAM(const struct FrameCopy *copy)
 		glBindTexture(GL_TEXTURE_2D, 0);
 
 		NativePerf_BeginScope(NATIVE_PERF_BUCKET_FRAMEBUFFER_PACK);
+		if (masked)
+		{
+			for (int i = 0; i < (w * h); i++)
+			{
+				pixels[i] |= 0xFF000000u;
+			}
+		}
 		NativeRenderer_CopyRGBAFramebufferToVRAM(pixels, x, y, w, h, 1, 0);
 		for (int i = 0; i < copy->clearCount; i++)
 		{
@@ -2745,6 +2931,8 @@ void NativeRenderer_PresentVRAMDisplay(void)
 	NativeRenderer_PresentVRAMRect(activeDispEnv.disp.x, activeDispEnv.disp.y, activeDispEnv.disp.w, activeDispEnv.disp.h);
 }
 
+int g_dbg_gpuTime = 0;
+
 void NativeRenderer_SwapWindow(void)
 {
 	NativePerf_BeginScope(NATIVE_PERF_BUCKET_SWAP_WINDOW);
@@ -2754,6 +2942,15 @@ void NativeRenderer_SwapWindow(void)
 	{
 		Vita_GlSwap();
 	}
+#ifdef CTR_INTERNAL
+	if (g_dbg_gpuTime)
+	{
+		// the frame's time in the GPU, which has nothing else left
+		NativePerf_BeginScope(NATIVE_PERF_BUCKET_FRAMEBUFFER_FLUSH);
+		glFinish();
+		NativePerf_EndScope(NATIVE_PERF_BUCKET_FRAMEBUFFER_FLUSH);
+	}
+#endif
 #else
 	SDL_GL_SwapWindow(g_window);
 #endif

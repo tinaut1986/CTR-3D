@@ -32,9 +32,16 @@ void NativeRenderer_EndScene(void);
 void NativeRenderer_UpdateSwapIntervalState(int swapInterval);
 void NativeRenderer_SwapWindow(void);
 void NativeRenderer_StoreFrameBuffer(int x, int y, int w, int h);
+// The picture so far, to be read by 16-bit faces that are drawn on the page they read.
+TextureID NativeRenderer_FeedbackTexture(int x, int y, int w, int h);
 void NativeRenderer_StoreFinishedFrame(int x, int y, int w, int h);
 // This part of VRAM is about to be read or written: finished frames that it lacks go into it now.
 void NativeRenderer_NeedFrameCopies(int x, int y, int w, int h);
+void NativeRenderer_NeedFrameCopiesMasked(int x, int y, int w, int h, int masked);
+int NativeRenderer_WaitingFrameCopies(int x, int y, int w, int h);
+#if NATIVE_VRAM_COLOURS
+TextureID NativeRenderer_FinishedFrameTexture(int x, int y, int w, int h);
+#endif
 
 // Kinds of texels in a rectangle of a texture page.
 #define NATIVE_TEXELS_CLEAR 1 // left out

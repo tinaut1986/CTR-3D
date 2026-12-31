@@ -260,6 +260,16 @@ int Vita_GlAsColours(void)
 	return sceGxmTextureSetFormat(texture, SCE_GXM_TEXTURE_FORMAT_U1U5U5U5_ABGR) >= 0;
 }
 
+void Vita_GlAlphaIsOne(int one)
+{
+	SceGxmTexture *texture = vglGetGxmTexture(GL_TEXTURE_2D);
+
+	if (texture != NULL)
+	{
+		sceGxmTextureSetFormat(texture, one ? SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1BGR : SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR);
+	}
+}
+
 void Vita_GlWriteTexels(int x, int y, int w, int h, const unsigned short *texels)
 {
 	const SceGxmTexture *texture = vglGetGxmTexture(GL_TEXTURE_2D);

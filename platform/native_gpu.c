@@ -149,11 +149,14 @@ typedef struct
 	int drawPrimMode;
 	bool psxDrawMaskSet;
 	bool framebufferFeedbackRunActive;
+	TextureID feedbackTexture;
+	TextureID finishedFrame; /* what the next face reads instead of the VRAM, or 0 */
 
 	GrVertex vertexBuffer[MAX_VERTEX_BUFFER_SIZE];
 	GPUDrawSplit splits[MAX_DRAW_SPLITS];
 	int vertexIndex;
 	int splitIndex;
+	bool verticesRestarted; /* ClearSplits since the packet being parsed began */
 
 	/*
 	 * Next GrVertex.emitOrdinal value. Frame-scoped (reset in ClearSplits,
@@ -3436,6 +3439,13 @@ internal void NativeGpu_ApplyPauseTileParallax(int firstVertex)
 
 internal void NativeGpu_StampEmitOrdinal(int firstVertex)
 {
+#if !defined(__3DS__)
+	/* What waited was drawn while this packet was parsed (a face that reads the screen): its vertices are the first now. */
+	if (s_gpu.verticesRestarted)
+	{
+		firstVertex = 0;
+	}
+#endif
 	u16 stamp = NativeGpu_NextDepthStamp();
 
 #if defined(CTR_NATIVE) && CTR_NATIVE_GTE_CAPTURE
@@ -3892,6 +3902,7 @@ void ClearSplits(void)
 	// before this frame's vertex builds. Its clear lives in MainFrame_ResetDB.
 	s_gpu.currentSplitDebugText = NULL;
 	s_gpu.vertexIndex = 0;
+	s_gpu.verticesRestarted = true;
 	s_gpu.splitIndex = 0;
 	s_gpu.splits[0].texFormat = (TexFormat)0xFFFF;
 	s_gpu.splits[0].psxTexturedSemiTrans = false;
@@ -4777,7 +4788,11 @@ internal void NativeGpu_PrepareFramebufferFeedback(int tpage)
 		DrawAllSplits();
 	}
 
+#if defined(__3DS__)
 	NativeRenderer_StoreFrameBuffer(activeDrawEnv.clip.x, activeDrawEnv.clip.y, activeDrawEnv.clip.w, activeDrawEnv.clip.h);
+#else
+	s_gpu.feedbackTexture = NativeRenderer_FeedbackTexture(activeDrawEnv.clip.x, activeDrawEnv.clip.y, activeDrawEnv.clip.w, activeDrawEnv.clip.h);
+#endif
 	s_gpu.framebufferFeedbackRunActive = true;
 }
 
@@ -4800,9 +4815,35 @@ internal void NativeGpu_NeedVRAM(int tpage, int v0, int v1, int v2, int v3)
 		bottom = (v[i] > bottom) ? v[i] : bottom;
 	}
 
+#if NATIVE_VRAM_COLOURS
+	if (NativeGpu_TPageOverlapsActiveDrawPage(tpage))
+	{
+		return; /* from the picture so far (NativeRenderer_FeedbackTexture), not from the VRAM */
+	}
+#endif
 	if (s_gpu.overrideTexture == 0)
 	{
-		NativeRenderer_NeedFrameCopies((tpage & 0xf) << 6, ((tpage & 0x10) ? 0x100 : 0) + top, 0x40 << GetTPageFormat(tpage), bottom - top + 1);
+		const int x = (tpage & 0xf) << 6, y = ((tpage & 0x10) ? 0x100 : 0) + top, w = 0x40 << GetTPageFormat(tpage), h = bottom - top + 1;
+
+		if (NativeRenderer_WaitingFrameCopies(x, y, w, h))
+		{
+			/* What waits to be drawn was built for the VRAM's texture before it changes. */
+			if (NativeGpu_HasPendingSplits())
+			{
+				DrawAllSplits();
+			}
+#if NATIVE_VRAM_COLOURS
+			if (GetTPageFormat(tpage) == TF_16_BIT)
+			{
+				s_gpu.finishedFrame = NativeRenderer_FinishedFrameTexture(x, y, w, h);
+				if (s_gpu.finishedFrame != 0)
+				{
+					return;
+				}
+			}
+#endif
+			NativeRenderer_NeedFrameCopiesMasked(x, y, w, h, GetTPageFormat(tpage) == TF_16_BIT);
+		}
 	}
 #else
 	(void)tpage;
@@ -4837,6 +4878,17 @@ internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 	BlendMode blendMode = semiTrans ? GET_TPAGE_BLEND(tpage) : BM_NONE;
 	TexFormat texFormat = GetTPageFormat(tpage);
 	TextureID textureId = textured ? NativeRenderer_GetVRAMTexture() : NativeRenderer_GetWhiteTexture();
+#if !defined(__3DS__)
+	if (textured && framebufferFeedback)
+	{
+		textureId = s_gpu.feedbackTexture;
+	}
+	else if (textured && (s_gpu.finishedFrame != 0))
+	{
+		textureId = s_gpu.finishedFrame;
+	}
+	s_gpu.finishedFrame = 0;
+#endif
 	bool psxTexturedSemiTrans = semiTrans && textured && s_gpu.overrideTexture == 0;
 	// NOTE(aalhendi): PS1 framebuffer bit 15 follows sampled texture STP for
 	// textured draws unless E6 forces it. Recursive screen-copy effects depend
@@ -5819,6 +5871,7 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 	{
 		P_TAG *polyTag = (P_TAG *)p;
 		const int firstVertex = s_gpu.vertexIndex;
+		s_gpu.verticesRestarted = false;
 		ParsePrimitive(polyTag);
 		NativeGpu_StampEmitOrdinal(firstVertex);
 
@@ -6057,6 +6110,7 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 					int firstVertex = s_gpu.vertexIndex;
 					if (currentPacket < endPacket)
 					{
+						s_gpu.verticesRestarted = false;
 						primLength = ParsePrimitive((P_TAG *)currentPacket);
 						currentPacket += (primLength + P_LEN) * sizeof(u32);
 						NativeGpu_StampEmitOrdinal(firstVertex);
@@ -6066,6 +6120,7 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 					while (currentPacket < endPacket)
 					{
 						firstVertex = s_gpu.vertexIndex;
+						s_gpu.verticesRestarted = false;
 						primLength = ParseTaglessPrimitive((u32 *)currentPacket);
 						currentPacket += primLength * sizeof(u32);
 						NativeGpu_StampEmitOrdinal(firstVertex);
