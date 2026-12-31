@@ -36,7 +36,9 @@
 #define NETPLAY_MAX_RESTART 2
 /* The round's pace (g_lockstep60), see NetPlay_HostPace. */
 #define NETPLAY_LOAD_FRAMES 64
-#define NETPLAY_LOAD_US     16300u /* average work of a frame, skipped pictures included, that is too much for 60 */
+/* Average work of a frame, skipped pictures included, that is too much for 60. A console
+ * that just keeps up by skipping has no idle time left: 16.7 ms. */
+#define NETPLAY_LOAD_US     17300u
 #define NETPLAY_SLOW_FRAMES 300    /* frames at 30 before 60 is tried again: 10 s, doubled each time */
 #define NETPLAY_SLOW_MAX    2400
 #define NETPLAY_FAST_FRAMES 3600   /* 60 held for a minute: the next fall is a first one */
@@ -988,12 +990,20 @@ internal void NetPlay_TraceFrame(void)
 #ifdef CTR_INTERNAL
 int g_netAutoPad = 0; /* dumpreq netauto: this console plays by itself */
 
-/* X through the menus, then held to drive. */
+/* X through the menus, then a simple driver. */
 internal void NetPlay_AutoPad(struct PlatformInputPadSnapshot *pad)
 {
 	const int menu = (sdata->gGT->gameMode1 & MAIN_MENU) != 0;
 
-	if (g_netAutoPad && (!menu || ((s_net.frame > 520u) && ((s_net.frame % 20u) < 4u))))
+	if (!g_netAutoPad)
+	{
+		return;
+	}
+	if (!menu && (sdata->Loading.stage == LOAD_IDLE) && ((sdata->gGT->gameMode1 & (END_OF_RACE | PAUSE_ALL)) == 0))
+	{
+		NativeMpTest_Drive(sdata->gGT, s_net.status.self, (unsigned)sdata->frameCounter, pad);
+	}
+	else if ((s_net.frame > 520u) && ((s_net.frame % 20u) < 4u))
 	{
 		pad->buttons[1] &= (u8)~0x40;
 	}
