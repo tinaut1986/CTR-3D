@@ -412,7 +412,7 @@ u32 main(void)
 #endif
 #ifdef CTR_NATIVE
 #if !defined(__3DS__)
-			NativeNetMenu_Update();
+			NativeMenu_Update();
 #endif
 			// Several consoles: the pads of all of them for this frame.
 			NetPlay_BeginFrame();

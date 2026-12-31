@@ -1025,7 +1025,7 @@ internal void NetPlay_ReadOwnPad(void)
 
 	Platform_InputReadOwnPad(&pad);
 #if !defined(__3DS__)
-	NativeNetMenu_FilterPad(&pad);
+	NativeMenu_FilterPad(&pad);
 #endif
 #ifdef CTR_INTERNAL
 	NetPlay_AutoPad(&pad);

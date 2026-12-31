@@ -7571,7 +7571,7 @@ int NativeUiMap_BootHudFlags(void)
  * own HUD font -- it allocates from the same bracketed primMem span as the
  * map, so it routes to the bottom screen with it and shares its window.
  * Returns 0 (draw nothing) until the first measurement window lands, whenever
- * routing is off, and always on PC. */
+ * the option is off. */
 int NativeUiMap_FpsOverlayText(char *buf, int bufSize)
 {
 #if defined(__3DS__)
@@ -7586,8 +7586,6 @@ int NativeUiMap_FpsOverlayText(char *buf, int bufSize)
 	snprintf(buf, (size_t)bufSize, "FPS %lu.%lu", g_n3dsFpsX10 / 10UL, g_n3dsFpsX10 % 10UL);
 	return 1;
 #else
-	(void)buf;
-	(void)bufSize;
-	return 0;
+	return NativeMenu_FpsText(buf, bufSize);
 #endif
 }

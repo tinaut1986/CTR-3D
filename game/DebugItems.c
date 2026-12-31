@@ -1,14 +1,14 @@
 // Debug item tools: give player 1 an item, or hit player 1 as if by a weapon.
 // Driven by g_dbg_giveItem / g_dbg_hitItem (include/platform/debug_items.h),
 // applied from MainFrame_GameLogic's driver loop on player 1's own turn, so
-// only during a race and never while paused. Internal 3DS builds only.
+// only during a race and never while paused. Internal builds only.
 //
 // Each option repeats what the game itself does at that moment (crate pickup:
 // RB_Crate.c, roulette end: VehPhysGeneral_SetHeldItem; hits: RB_GenericMine.c,
 // RB_Burst.c, RB_Warpball.c, the clock in VehPickupItem_ShootNow), minus the
 // weapon's own projectile, explosion and sound: the state change only.
 
-#if defined(CTR_NATIVE) && defined(CTR_INTERNAL) && defined(__3DS__)
+#if defined(CTR_NATIVE) && defined(CTR_INTERNAL)
 
 #include <platform/debug_items.h>
 

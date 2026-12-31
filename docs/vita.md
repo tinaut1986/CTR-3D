@@ -9,8 +9,9 @@ multiplayer of [MULTIPLAYER.md](MULTIPLAYER.md) together. Branch `feat/vita`. No
   translation unit, like the 3DS backend: the SDK's headers never meet the decompilation's.
 - `platform/native_renderer.c`: the PC's OpenGL renderer, with `__vita__` branches for vitaGL. The 3DS renderer
   (`platform/n3ds/`) is not used here.
-- `platform/native_netmenu.c`: the multiplayer room drawn over the game (SELECT). Also in the PC build, which is where
-  it is easiest to test. The 3DS keeps its bottom screen.
+- `platform/native_menu.c`: the port's menu (SELECT), drawn with the game's own menu boxes. It stops a race as START does
+  and has the multiplayer room, the frame rate and, in internal builds, a DEBUG page. Its setting is in `menu.cfg`, next
+  to the saves. Also in the PC build, which is where it is easiest to test. The 3DS keeps its bottom screen.
 - Sound, pad and window events: SDL3 (`externals/SDL`), as on PC.
 - `platform/vita/package.cmake`: libraries and the VPK. Title ID `CTRT00001`.
 
@@ -41,5 +42,5 @@ Windows' git, because git inside WSL sees the checkout as modified. Build both f
 ## Testing without hands
 
 Internal builds read `pad-script.txt` from the folder the game runs from (PC and Vita). One step per line, frames in
-order: `FRAME BITS` presses those buttons (hexadecimal, as in `native_netmenu.c`) for 4 frames; `FRAME shot` saves
+order: `FRAME BITS` presses those buttons (hexadecimal, as in `native_menu.c`) for 4 frames; `FRAME shot` saves
 `pad-FRAME.bmp`.

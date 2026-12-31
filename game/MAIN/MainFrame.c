@@ -281,7 +281,7 @@ void MainFrame_GameLogic(struct GameTracker *gGT, struct GamepadSystem *gGamepad
 		{
 			psVar9 = (struct Driver *)psVar12->object;
 
-#if defined(CTR_NATIVE) && defined(CTR_INTERNAL) && defined(__3DS__)
+#if defined(CTR_NATIVE) && defined(CTR_INTERNAL)
 			// Debug ITEMS page: an item or a hit for player 1 (game/DebugItems.c).
 			{
 				void DebugItems_Apply(struct GameTracker *gGT, struct Driver *d);

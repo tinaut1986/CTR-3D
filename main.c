@@ -43,7 +43,7 @@
 #include "platform/native_savestate.h"
 #include "platform/native_mp_test.h"
 #include "platform/native_netplay.h"
-#include "platform/native_netmenu.h"
+#include "platform/native_menu.h"
 
 #ifndef __GNUC__
 #define __attribute__(x)
@@ -189,7 +189,7 @@
 #include "platform/native_netplay.c"
 #if !defined(__3DS__)
 // The 3DS has the room on its bottom screen.
-#include "platform/native_netmenu.c"
+#include "platform/native_menu.c"
 #endif
 
 static int NativeConsole_ShouldPauseOnError(void)

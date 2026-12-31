@@ -1357,8 +1357,12 @@ int Platform_FlipVBlanks(void)
 	N3DS_FramePaceNextFlip();
 	return N3DS_FramePaceWaitVBlanks();
 #else
-	(void)last;
-	(void)idle;
+	if (last != 0)
+	{
+		const u64 freq = SDL_GetPerformanceFrequency();
+
+		NativeMenu_NoteFrame(((now - last) * 1000000u) / freq, (idle * 1000000u) / freq);
+	}
 	return 2;
 #endif
 }
