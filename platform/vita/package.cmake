@@ -40,6 +40,10 @@ target_link_libraries(ctr_native
     m
 )
 
+# vita-elf-create puts its own tables after the code and needs a few KB free before the data. The linker leaves what is
+# left of 64 KB, sometimes nothing, so the data has a place of its own. The console loads both apart: it wastes no memory.
+target_link_options(ctr_native PRIVATE -Wl,--section-start=.init_array=0x81400000)
+
 vita_create_self(eboot.bin ctr_native UNSAFE)
 vita_create_vpk(ctr3d.vpk ${CTR_VITA_TITLE_ID} eboot.bin
     VERSION ${CTR_VITA_APP_VERSION}

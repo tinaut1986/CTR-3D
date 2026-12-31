@@ -183,7 +183,7 @@ internal void NativeMenu_LoadOnce(void)
 {
 	static int s_loaded;
 	SDL_Locale **locales;
-	char path[1024];
+	char path[1100];
 	char name[24];
 	FILE *file;
 	int value;
@@ -219,7 +219,7 @@ internal void NativeMenu_LoadOnce(void)
 
 internal void NativeMenu_Save(void)
 {
-	char path[1024];
+	char path[1100];
 	FILE *file;
 
 	snprintf(path, sizeof(path), "%s/" MENU_CFG_FILE, NativeAssets_GetBaseDir());
