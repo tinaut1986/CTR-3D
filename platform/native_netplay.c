@@ -178,6 +178,7 @@ struct NetPlay
 
 	u32 loadUs; /* this console's work since loadFrames was 0, at 60 */
 	u32 loadFrames;
+	int loadHigh;
 	int slow;
 	int sixty; /* host: the pace of the pads being made */
 	u32 paceFrame; /* host: the frame it last changed in */
@@ -472,6 +473,7 @@ internal void NetPlay_BeginRound(void)
 	s_net.pingSamples = 0;
 	s_net.loadUs = 0;
 	s_net.loadFrames = 0;
+	s_net.loadHigh = 0;
 	s_net.slow = 0;
 	s_net.sixty = 1;
 	s_net.paceFrame = 0;
@@ -1128,13 +1130,16 @@ void NetPlay_NoteWork(unsigned workUs)
 		s_net.loadUs = 0;
 		s_net.loadFrames = 0;
 		s_net.slow = 0;
+		s_net.loadHigh = 0;
 		return;
 	}
 	s_net.loadUs += workUs;
 	s_net.loadFrames++;
 	if (s_net.loadFrames >= NETPLAY_LOAD_FRAMES)
 	{
-		s_net.slow = (s_net.loadUs / s_net.loadFrames) > NETPLAY_LOAD_US;
+		/* Two windows in a row: a passing peak is not worth 10 s at 30. */
+		s_net.slow = s_net.loadHigh && ((s_net.loadUs / s_net.loadFrames) > NETPLAY_LOAD_US);
+		s_net.loadHigh = (s_net.loadUs / s_net.loadFrames) > NETPLAY_LOAD_US;
 #ifdef CTR_INTERNAL
 		if ((s_net.frame % 512u) < NETPLAY_LOAD_FRAMES)
 		{

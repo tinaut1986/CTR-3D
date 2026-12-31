@@ -35,7 +35,7 @@ Races run their logic at 60 Hz on every console, menus at 30. A console that has
 to draw 60 pictures a second skips some (`n3ds_framepace.c`), and the race keeps its speed
 on all of them. The pace is not each console's own: the host's pad says it for every
 numbered frame, so all of them change in the same one. When a console says in its pad that
-it does not even keep up by skipping (`NetPlay_NoteWork`, the average work of 64 frames),
+it does not even keep up by skipping (`NetPlay_NoteWork`, the average work of 64 frames, twice in a row),
 the host takes the round to 30, and tries 60 again after 10 s, then 20, up to 80. With
 30 fps chosen on the host the whole round is at 30.
 
