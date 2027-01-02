@@ -633,6 +633,11 @@ void GTECapture_BeginInstanceDepth(const struct Instance *inst, const struct Pus
 		 * and a 3z scale error under 128 units is inside the shared 256-unit
 		 * near-band floor. Store untouched. */
 		s_instAxisShift = 0;
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+		/* Karts are packets there, and one right beside the camera sank under the road. Every instance this near is on
+		 * the 4x axis. */
+		s_instAxisShift = 2;
+#endif
 	}
 	else if (mvpZIfNormal > 0)
 	{
@@ -906,7 +911,7 @@ void GTECapture_Store(s16 sx, s16 sy, s64 sxFull, s64 syFull, u16 sz3, s32 hOver
 			}
 		}
 
-#if defined(__3DS__)
+#if defined(__3DS__) || (defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT)
 		/* Ground-decal nearer bias (g_dbg_decalNearBias) -- fixed brackets only,
 		 * after the axis unscale so it is in the track's view.z units. Floor of
 		 * 1 keeps a hit distinguishable from empty, same as the unscale. In

@@ -802,6 +802,11 @@ int NativeTrackFrame_SkipRetailDraw(void)
 	/* Gap fill keeps the retail call alive for the leaves residency excluded
 	 * -- see the call site's own comment for that contract. */
 	return (g_dbg_trackRender == 1) && !g_dbg_trackGapFill;
+#elif defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	extern int NativeGlTrack_Ready(void);
+	const struct NativeTrackFrameSnapshot *snap = &s_trackFrameBuf[s_trackFrameWriteIdx];
+
+	return (g_dbg_trackRender == 1) && snap->valid && !snap->degraded && NativeGlTrack_Ready();
 #else
 	return 0;
 #endif

@@ -562,6 +562,25 @@ int NativeAssets_Init(const char *executableBasePath)
 	return NativeAssets_SetBaseDir(exeDir);
 }
 
+#if defined(__vita__)
+/* The disc image is big: when it is not in our own folder, read the one another
+ * port of the game already has. Only the image; saves and logs stay in ours. */
+int NativeAssets_UseSharedAssets(const char *baseDir)
+{
+	char assetsDir[NATIVE_ASSETS_PATH_MAX];
+
+	if (NativeAssets_BaseHasRequiredFile(NativeStr8_FromCString(s_nativeAssetsBaseDir)) || !NativeAssets_BaseHasRequiredFile(NativeStr8_FromCString(baseDir)) ||
+	    !NativeAssets_FindAssetsDir(NativeStr8_FromCString(baseDir), assetsDir, sizeof(assetsDir)) ||
+	    !NativePath_NormalizeSlashes(s_nativeAssetsDir, sizeof(s_nativeAssetsDir), NativeStr8_FromCString(assetsDir)))
+	{
+		return 0;
+	}
+	NativeDiscImage_Init(s_nativeAssetsDir);
+	NativeAssets_ClearIndex();
+	return 1;
+}
+#endif
+
 const char *NativeAssets_GetBaseDir(void)
 {
 	return s_nativeAssetsBaseDir;

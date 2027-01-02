@@ -112,6 +112,10 @@ typedef struct
 	 * coalescing check and makes DrawAllSplits hold it out of the normal pass
 	 * for a redraw after the native model pass. Always 0 off 3DS. */
 	bool deferredSmoke;
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	/* The resident sky dome goes here (native_sky_mesh.c); no vertices of its own. */
+	bool skyMesh;
+#endif
 } GPUDrawSplit;
 
 #define MAX_DRAW_SPLITS 4096
@@ -145,11 +149,14 @@ typedef struct
 	int drawPrimMode;
 	bool psxDrawMaskSet;
 	bool framebufferFeedbackRunActive;
+	TextureID feedbackTexture;
+	TextureID finishedFrame; /* what the next face reads instead of the VRAM, or 0 */
 
 	GrVertex vertexBuffer[MAX_VERTEX_BUFFER_SIZE];
 	GPUDrawSplit splits[MAX_DRAW_SPLITS];
 	int vertexIndex;
 	int splitIndex;
+	bool verticesRestarted; /* ClearSplits since the packet being parsed began */
 
 	/*
 	 * Next GrVertex.emitOrdinal value. Frame-scoped (reset in ClearSplits,
@@ -1440,7 +1447,11 @@ int g_dbg_pktDepthBias = 0;
  * own -- owner tested bias 0 and it was perfect, so the dial was removed.
  * The depth CAPTURE is still essential: without it the smoke falls back to the
  * parse-order ordinal axis, reads as infinitely far, and is occluded by all. */
+#if defined(__3DS__)
 int g_dbg_smokeDefer = 1;
+#else
+int g_dbg_smokeDefer = 0; /* packets keep their order here */
+#endif
 
 /* Skybox far-pin A/B (dumpreq 'skyfar'). Default ON. The range table and the
  * resolver branch it gates live in the guarded block below. */
@@ -1670,6 +1681,11 @@ internal u16 PacketDepth_UiStamp(u32 uiOrdinal)
 {
 	u32 slot;
 
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	/* Drawn in order: one depth, in front of everything. */
+	(void)uiOrdinal;
+	return (u16)0xFFFF;
+#endif
 #if defined(__3DS__)
 	/*
 	 * ORDERED UI PASS: every UI primitive gets the SAME stamp, the nearest
@@ -3423,6 +3439,13 @@ internal void NativeGpu_ApplyPauseTileParallax(int firstVertex)
 
 internal void NativeGpu_StampEmitOrdinal(int firstVertex)
 {
+#if !defined(__3DS__)
+	/* What waited was drawn while this packet was parsed (a face that reads the screen): its vertices are the first now. */
+	if (s_gpu.verticesRestarted)
+	{
+		firstVertex = 0;
+	}
+#endif
 	u16 stamp = NativeGpu_NextDepthStamp();
 
 #if defined(CTR_NATIVE) && CTR_NATIVE_GTE_CAPTURE
@@ -3879,6 +3902,7 @@ void ClearSplits(void)
 	// before this frame's vertex builds. Its clear lives in MainFrame_ResetDB.
 	s_gpu.currentSplitDebugText = NULL;
 	s_gpu.vertexIndex = 0;
+	s_gpu.verticesRestarted = true;
 	s_gpu.splitIndex = 0;
 	s_gpu.splits[0].texFormat = (TexFormat)0xFFFF;
 	s_gpu.splits[0].psxTexturedSemiTrans = false;
@@ -4764,7 +4788,11 @@ internal void NativeGpu_PrepareFramebufferFeedback(int tpage)
 		DrawAllSplits();
 	}
 
+#if defined(__3DS__)
 	NativeRenderer_StoreFrameBuffer(activeDrawEnv.clip.x, activeDrawEnv.clip.y, activeDrawEnv.clip.w, activeDrawEnv.clip.h);
+#else
+	s_gpu.feedbackTexture = NativeRenderer_FeedbackTexture(activeDrawEnv.clip.x, activeDrawEnv.clip.y, activeDrawEnv.clip.w, activeDrawEnv.clip.h);
+#endif
 	s_gpu.framebufferFeedbackRunActive = true;
 }
 
@@ -4772,6 +4800,59 @@ internal void NativeGpu_PrepareFramebufferFeedback(int tpage)
  * (driver-local smoke) packet, consumed by the very next AddSplit. Unity-TU
  * unique name (see CLAUDE.md static-collision hazard). */
 global_variable int s_ngpuDeferSmokeNext = 0;
+
+/* The frame before is read back into VRAM only for whoever samples it (the pause's picture, blurs). Rows and not the whole
+ * page: the game keeps textures in the pages of the screen, below its last line. */
+internal void NativeGpu_NeedVRAM(int tpage, int v0, int v1, int v2, int v3)
+{
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	const int v[4] = {v0, v1, v2, v3};
+	int top = v0, bottom = v0;
+
+	for (int i = 1; i < 4; i++)
+	{
+		top = (v[i] < top) ? v[i] : top;
+		bottom = (v[i] > bottom) ? v[i] : bottom;
+	}
+
+#if NATIVE_VRAM_COLOURS
+	if (NativeGpu_TPageOverlapsActiveDrawPage(tpage))
+	{
+		return; /* from the picture so far (NativeRenderer_FeedbackTexture), not from the VRAM */
+	}
+#endif
+	if (s_gpu.overrideTexture == 0)
+	{
+		const int x = (tpage & 0xf) << 6, y = ((tpage & 0x10) ? 0x100 : 0) + top, w = 0x40 << GetTPageFormat(tpage), h = bottom - top + 1;
+
+		if (NativeRenderer_WaitingFrameCopies(x, y, w, h))
+		{
+			/* What waits to be drawn was built for the VRAM's texture before it changes. */
+			if (NativeGpu_HasPendingSplits())
+			{
+				DrawAllSplits();
+			}
+#if NATIVE_VRAM_COLOURS
+			if (GetTPageFormat(tpage) == TF_16_BIT)
+			{
+				s_gpu.finishedFrame = NativeRenderer_FinishedFrameTexture(x, y, w, h);
+				if (s_gpu.finishedFrame != 0)
+				{
+					return;
+				}
+			}
+#endif
+			NativeRenderer_NeedFrameCopiesMasked(x, y, w, h, GetTPageFormat(tpage) == TF_16_BIT);
+		}
+	}
+#else
+	(void)tpage;
+	(void)v0;
+	(void)v1;
+	(void)v2;
+	(void)v3;
+#endif
+}
 
 internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 {
@@ -4797,6 +4878,17 @@ internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 	BlendMode blendMode = semiTrans ? GET_TPAGE_BLEND(tpage) : BM_NONE;
 	TexFormat texFormat = GetTPageFormat(tpage);
 	TextureID textureId = textured ? NativeRenderer_GetVRAMTexture() : NativeRenderer_GetWhiteTexture();
+#if !defined(__3DS__)
+	if (textured && framebufferFeedback)
+	{
+		textureId = s_gpu.feedbackTexture;
+	}
+	else if (textured && (s_gpu.finishedFrame != 0))
+	{
+		textureId = s_gpu.finishedFrame;
+	}
+	s_gpu.finishedFrame = 0;
+#endif
 	bool psxTexturedSemiTrans = semiTrans && textured && s_gpu.overrideTexture == 0;
 	// NOTE(aalhendi): PS1 framebuffer bit 15 follows sampled texture STP for
 	// textured draws unless E6 forces it. Recursive screen-copy effects depend
@@ -4848,6 +4940,9 @@ internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 	split->dispenv = activeDispEnv;
 	split->debugText = s_gpu.currentSplitDebugText;
 	split->deferredSmoke = wantDeferredSmoke;
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	split->skyMesh = false;
+#endif
 
 	split->drawenv.tw.w = s_gpu.overrideTextureWidth;
 	split->drawenv.tw.h = s_gpu.overrideTextureHeight;
@@ -4856,8 +4951,57 @@ internal void AddSplit(bool semiTrans, bool textured, bool framebufferFeedback)
 	split->numVerts = 0;
 }
 
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+/* What the texels of a split's faces are: NATIVE_TEXELS_* bits. */
+internal int NativeGpu_SplitTexels(const GPUDrawSplit *split)
+{
+	const int all = NATIVE_TEXELS_CLEAR | NATIVE_TEXELS_STP | NATIVE_TEXELS_PLAIN;
+	const GrVertex *v = &s_gpu.vertexBuffer[split->startVertex];
+	int kinds = 0, i;
+
+	if (split->textureId != NativeRenderer_GetVRAMTexture())
+	{
+		return all;
+	}
+	for (i = 0; (i + 2 < split->numVerts) && (kinds != all); i += 3, v += 3)
+	{
+		int u0 = v[0].u, u1 = v[0].u, v0 = v[0].v, v1 = v[0].v, k;
+
+		for (k = 1; k < 3; k++)
+		{
+			u0 = (v[k].u < u0) ? v[k].u : u0;
+			u1 = (v[k].u > u1) ? v[k].u : u1;
+			v0 = (v[k].v < v0) ? v[k].v : v0;
+			v1 = (v[k].v > v1) ? v[k].v : v1;
+		}
+		kinds |= NativeRenderer_TexelKindsNow(v[0].page, v[0].clut, u0, v0, u1, v1);
+	}
+	return kinds;
+}
+#endif
+
+/* The split's texture and all that goes with its shader. */
+internal void NativeGpu_SetSplitTexture(const GPUDrawSplit *split, int kind)
+{
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	NativeRenderer_SetShaderKind(kind);
+#endif
+	NativeRenderer_SetTexture(split->textureId, split->texFormat);
+
+	if (split->texFormat == TF_32_BIT_RGBA)
+	{
+		NativeRenderer_SetOverrideTextureSize(split->drawenv.tw.w, split->drawenv.tw.h);
+	}
+
+	NativeRenderer_SetPSXDrawMaskSet(split->psxDrawMaskSet);
+	NativeRenderer_SetPSXTextureOutputSTP(split->psxTextureOutputSTP);
+	NativeRenderer_SetOffscreenState(&split->drawenv.clip, &split->dispenv, !split->drawenv.dfe);
+}
+
 void DrawSplit(const GPUDrawSplit *split)
 {
+	int texels = NATIVE_TEXELS_CLEAR | NATIVE_TEXELS_STP | NATIVE_TEXELS_PLAIN;
+	int blendKind = NATIVE_SHADER_ANY;
 #ifdef CTR_NATIVE_OTWALK_PROFILE
 	OTProf_CountDraw();
 #endif
@@ -4882,19 +5026,21 @@ void DrawSplit(const GPUDrawSplit *split)
 	}
 
 	NativeRenderer_SetStencilMode(split->drawPrimMode); // draw with mask 0x16
-
-	NativeRenderer_SetTexture(split->textureId, split->texFormat);
-
-	if (split->texFormat == TF_32_BIT_RGBA)
-	{
-		NativeRenderer_SetOverrideTextureSize(split->drawenv.tw.w, split->drawenv.tw.h);
-	}
-
-	NativeRenderer_SetPSXDrawMaskSet(split->psxDrawMaskSet);
-	NativeRenderer_SetPSXTextureOutputSTP(split->psxTextureOutputSTP);
-
 	NativeRenderer_SetupClipMode(&split->drawenv.clip, &split->dispenv, drawOnScreen);
-	NativeRenderer_SetOffscreenState(&split->drawenv.clip, &split->dispenv, !drawOnScreen);
+
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	/* Not into the VRAM: a texture made there needs its mask bits, and the blending shader leaves those under it. */
+	if (drawOnScreen)
+	{
+		blendKind = NATIVE_SHADER_BLEND;
+		if (split->psxTexturedSemiTrans || (split->blendMode == BM_NONE))
+		{
+			texels = NativeGpu_SplitTexels(split);
+		}
+	}
+#else
+	NativeGpu_SetSplitTexture(split, blendKind);
+#endif
 
 #if defined(CTR_INTERNAL) && !defined(__3DS__)
 	if (!drawOnScreen)
@@ -4918,15 +5064,21 @@ void DrawSplit(const GPUDrawSplit *split)
 		// PS1 textured ABE only blends texels whose sampled 16-bit color has STP
 		// set; non-STP texels remain opaque. Native split state is per draw,
 		// so draw this primitive-sized split twice with shader-side STP masks.
-		if (g_dbg_stPass1)
+		if (g_dbg_stPass1 && (texels & NATIVE_TEXELS_PLAIN))
 		{
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+			NativeGpu_SetSplitTexture(split, (texels == NATIVE_TEXELS_PLAIN) ? NATIVE_SHADER_SOLID : blendKind);
+#endif
 			NativeRenderer_SetBlendMode(BM_NONE);
 			NativeRenderer_SetPSXTextureSemiTransPass(1);
 			NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);
 		}
 
-		if (g_dbg_stPass2)
+		if (g_dbg_stPass2 && (texels & NATIVE_TEXELS_STP))
 		{
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+			NativeGpu_SetSplitTexture(split, blendKind);
+#endif
 			NativeRenderer_SetBlendMode(split->blendMode);
 			NativeRenderer_SetPSXTextureSemiTransPass(2);
 			NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);
@@ -4936,10 +5088,16 @@ void DrawSplit(const GPUDrawSplit *split)
 	}
 	else
 	{
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+		NativeGpu_SetSplitTexture(split, ((split->blendMode != BM_NONE) || (texels & NATIVE_TEXELS_CLEAR)) ? blendKind : NATIVE_SHADER_SOLID);
+#endif
 		NativeRenderer_SetBlendMode(split->blendMode);
 		NativeRenderer_SetPSXTextureSemiTransPass(0);
 		NativeRenderer_DrawTriangles(split->startVertex, split->numVerts / 3);
 	}
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	NativeRenderer_SetShaderKind(NATIVE_SHADER_ANY);
+#endif
 
 	if (split->debugText)
 	{
@@ -5084,8 +5242,56 @@ void DrawAllSplits()
 			continue;
 		}
 #endif
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+		/* The track's see-through faces: after the sky (depth 0 and 1), before the first see-through packet or the UI. */
+		if (s_gpu.splits[i].skyMesh)
+		{
+			extern void NativeGlTrack_DrawOpaque(void);
+			extern void NativeSkyMesh_Issue(void);
+			const DRAWENV drawenv = activeDrawEnv;
+			const DISPENV dispenv = activeDispEnv;
+
+			activeDrawEnv = s_gpu.splits[i].drawenv;
+			activeDispEnv = s_gpu.splits[i].dispenv;
+			NativeGlTrack_DrawOpaque();
+			NativeSkyMesh_Issue();
+			activeDrawEnv = drawenv;
+			activeDispEnv = dispenv;
+			continue;
+		}
+		if ((s_gpu.splits[i].numVerts > 0) && s_gpu.splits[i].drawenv.dfe)
+		{
+			extern void NativeGlTrack_DrawOpaque(void);
+			extern void NativeGlTrack_DrawMixed(void);
+			extern void NativeGlTrack_DrawBlended(void);
+			const u16 depth = s_gpu.vertexBuffer[s_gpu.splits[i].startVertex].emitOrdinal;
+			const DRAWENV drawenv = activeDrawEnv;
+			const DISPENV dispenv = activeDispEnv;
+
+			activeDrawEnv = s_gpu.splits[i].drawenv;
+			activeDispEnv = s_gpu.splits[i].dispenv;
+			NativeGlTrack_DrawOpaque();
+			if (depth > 1)
+			{
+				NativeGlTrack_DrawMixed();
+			}
+			if ((depth >= PKTDEPTH_UI_BASE) || ((s_gpu.splits[i].blendMode != BM_NONE) && (depth > 1)))
+			{
+				NativeGlTrack_DrawBlended();
+			}
+			activeDrawEnv = drawenv;
+			activeDispEnv = dispenv;
+		}
+#endif
 		DrawSplit(&s_gpu.splits[i]);
 	}
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	{
+		extern void NativeGlTrack_DrawMixed(void);
+
+		NativeGlTrack_DrawMixed(); /* nothing but the sky came after the track */
+	}
+#endif
 
 	ClearSplits();
 
@@ -5665,6 +5871,7 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 	{
 		P_TAG *polyTag = (P_TAG *)p;
 		const int firstVertex = s_gpu.vertexIndex;
+		s_gpu.verticesRestarted = false;
 		ParsePrimitive(polyTag);
 		NativeGpu_StampEmitOrdinal(firstVertex);
 
@@ -5903,6 +6110,7 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 					int firstVertex = s_gpu.vertexIndex;
 					if (currentPacket < endPacket)
 					{
+						s_gpu.verticesRestarted = false;
 						primLength = ParsePrimitive((P_TAG *)currentPacket);
 						currentPacket += (primLength + P_LEN) * sizeof(u32);
 						NativeGpu_StampEmitOrdinal(firstVertex);
@@ -5912,6 +6120,7 @@ void ParsePrimitivesLinkedList(u32 *p, int singlePrimitive)
 					while (currentPacket < endPacket)
 					{
 						firstVertex = s_gpu.vertexIndex;
+						s_gpu.verticesRestarted = false;
 						primLength = ParseTaglessPrimitive((u32 *)currentPacket);
 						currentPacket += primLength * sizeof(u32);
 						NativeGpu_StampEmitOrdinal(firstVertex);
@@ -6483,6 +6692,7 @@ internal int ProcessFlatPoly(P_TAG *polyTag)
 #if defined(CTR_NATIVE) && defined(CTR_NATIVE_BAKE_PARITY) && CTR_NATIVE_BAKE_PARITY
 			BakeParity_NotePolyFT3(poly);
 #endif
+			NativeGpu_NeedVRAM(poly->tpage, poly->v0, poly->v1, poly->v2, poly->v2);
 			AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage));
 
 			GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
@@ -6559,6 +6769,7 @@ internal int ProcessFlatPoly(P_TAG *polyTag)
 			s_ngpuDeferSmokeNext = 1;
 		}
 #endif
+		NativeGpu_NeedVRAM(poly->tpage, poly->v0, poly->v1, poly->v2, poly->v3);
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage));
 
 		GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
@@ -6635,6 +6846,7 @@ internal int ProcessGouraudPoly(P_TAG *polyTag)
 #if defined(CTR_NATIVE) && defined(CTR_NATIVE_BAKE_PARITY) && CTR_NATIVE_BAKE_PARITY
 		BakeParity_NotePolyGT3(poly);
 #endif
+		NativeGpu_NeedVRAM(poly->tpage, poly->v0, poly->v1, poly->v2, poly->v2);
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage));
 
 		GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
@@ -6671,6 +6883,7 @@ internal int ProcessGouraudPoly(P_TAG *polyTag)
 #if defined(CTR_NATIVE) && defined(CTR_NATIVE_BAKE_PARITY) && CTR_NATIVE_BAKE_PARITY
 		BakeParity_NotePolyGT4(poly);
 #endif
+		NativeGpu_NeedVRAM(poly->tpage, poly->v0, poly->v1, poly->v2, poly->v3);
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(poly->tpage));
 
 		GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
@@ -6735,6 +6948,7 @@ internal int ProcessTileAndSprt(P_TAG *polyTag)
 	{
 		SPRT *poly = (SPRT *)polyTag;
 
+		NativeGpu_NeedVRAM(activeDrawEnv.tpage, poly->v0, poly->v0, poly->v0, poly->v0 + poly->h - 1);
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(activeDrawEnv.tpage));
 
 		GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
@@ -6786,6 +7000,7 @@ internal int ProcessTileAndSprt(P_TAG *polyTag)
 	{
 		SPRT_8 *poly = (SPRT_8 *)polyTag;
 
+		NativeGpu_NeedVRAM(activeDrawEnv.tpage, poly->v0, poly->v0, poly->v0, poly->v0 + 8 - 1);
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(activeDrawEnv.tpage));
 
 		GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
@@ -6820,6 +7035,7 @@ internal int ProcessTileAndSprt(P_TAG *polyTag)
 	{
 		SPRT_16 *poly = (SPRT_16 *)polyTag;
 
+		NativeGpu_NeedVRAM(activeDrawEnv.tpage, poly->v0, poly->v0, poly->v0, poly->v0 + 16 - 1);
 		AddSplit(semiTrans, true, NativeGpu_TPageOverlapsActiveDrawPage(activeDrawEnv.tpage));
 
 		GrVertex *firstVertex = &s_gpu.vertexBuffer[s_gpu.vertexIndex];
@@ -6966,6 +7182,29 @@ internal void ProcessDrawEnvCommand(u32 code)
 	}
 }
 
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+/* A split of its own between the packets before the dome and those after it. */
+internal void NativeGpu_AddSkyMeshSplit(void)
+{
+	GPUDrawSplit *curSplit = &s_gpu.splits[s_gpu.splitIndex];
+	int i;
+
+	curSplit->numVerts = s_gpu.vertexIndex - curSplit->startVertex;
+	/* The dome's, and an empty one for what follows. */
+	for (i = 0; (i < 2) && (s_gpu.splitIndex + 1 < MAX_DRAW_SPLITS); i++)
+	{
+		GPUDrawSplit *split = &s_gpu.splits[++s_gpu.splitIndex];
+
+		memset(split, 0, sizeof(*split));
+		split->drawenv = activeDrawEnv;
+		split->dispenv = activeDispEnv;
+		split->startVertex = s_gpu.vertexIndex;
+		split->skyMesh = (i == 0);
+		split->drawPrimMode = -1; /* matches nothing: the next packet opens its own */
+	}
+}
+#endif
+
 internal int ProcessPsyXPrims(P_TAG *polyTag)
 {
 	const int primSubType = polyTag->code & 0x0F;
@@ -6987,6 +7226,11 @@ internal int ProcessPsyXPrims(P_TAG *polyTag)
 		s_gpu.currentSplitDebugText = psydbg->text;
 		return 2;
 	}
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	case 0x03:
+		NativeGpu_AddSkyMeshSplit();
+		return 2;
+#endif
 	}
 
 	return 0;
@@ -7382,7 +7626,7 @@ int NativeUiMap_BootHudFlags(void)
  * own HUD font -- it allocates from the same bracketed primMem span as the
  * map, so it routes to the bottom screen with it and shares its window.
  * Returns 0 (draw nothing) until the first measurement window lands, whenever
- * routing is off, and always on PC. */
+ * the option is off. */
 int NativeUiMap_FpsOverlayText(char *buf, int bufSize)
 {
 #if defined(__3DS__)
@@ -7397,8 +7641,6 @@ int NativeUiMap_FpsOverlayText(char *buf, int bufSize)
 	snprintf(buf, (size_t)bufSize, "FPS %lu.%lu", g_n3dsFpsX10 / 10UL, g_n3dsFpsX10 % 10UL);
 	return 1;
 #else
-	(void)buf;
-	(void)bufSize;
-	return 0;
+	return NativeMenu_FpsText(buf, bufSize);
 #endif
 }

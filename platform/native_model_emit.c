@@ -24,7 +24,11 @@
 int g_dbg_modelRender = CTR_NATIVE_RENDERER_DEFAULT_ON;
 
 /* dumpreq `mdlsplit`: karts in water and on ice from their resident meshes. */
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+int g_dbg_modelSplit = 0; /* no clip plane there: packets */
+#else
 int g_dbg_modelSplit = 1;
+#endif
 
 /* Route HUD-model instances (UI pushbuffer) down the retail packet path so the
  * UI-band rules see them -- full argument on the test in
@@ -396,6 +400,13 @@ int NativeModelEmit_BeginInstance(const struct InstDrawPerPlayer *idpp, const st
 	{
 		return 0;
 	}
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	/* Drawn with the resident track, for one view. */
+	if (!NativeGlTrack_Ready() || (g_dbg_trackRender != 1) || (OwnView_Num() != 1) || (dst->instCount >= MODELEMIT_MAX_INSTANCES))
+	{
+		return 0;
+	}
+#endif
 
 	/*
 	 * HUD models are UI, not world geometry. Drawing into the UI pushbuffer (pb == &gGT->
@@ -1174,7 +1185,7 @@ void NativeModelEmit_PublishForWalk(void)
  */
 int NativeModelEmit_SkipRetailDraw(void)
 {
-#if defined(__3DS__)
+#if defined(__3DS__) || (defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT)
 	return (g_dbg_modelRender == 1);
 #else
 	return 0;
@@ -1182,7 +1193,7 @@ int NativeModelEmit_SkipRetailDraw(void)
 }
 
 
-#if defined(__3DS__)
+#if defined(__3DS__) || (defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT)
 /*
  * ===========================================================================
  * Rung 2: the draw side.
@@ -1277,6 +1288,7 @@ internal void NativeModelDraw_ComposeRows(const struct NativeModelEmitInstance *
 	}
 }
 
+#if defined(__3DS__)
 /* Open run of triangles sharing one atlas + textured state. Runs never span
  * instances: each instance has its own MVP uniform, so a run that crossed one
  * would draw the second instance's triangles with the first one's matrix. */
@@ -1391,6 +1403,8 @@ internal void MdlDumpLine(FILE *f, const char *fmt, ...)
 	va_end(args);
 }
 
+#endif
+
 /* An instance's fade toward its far colour as the shader's (add rgb, scale):
  * dpct's col + IR0 * (FC - col), FC being 4 bits finer than a colour. */
 internal void NativeModelDraw_Fade(const struct NativeModelEmitInstance *inst, float fade[4])
@@ -1404,6 +1418,7 @@ internal void NativeModelDraw_Fade(const struct NativeModelEmitInstance *inst, f
 	fade[3] = 1.0f - t;
 }
 
+#if defined(__3DS__)
 /*
  * The instances cut at a height, in the slot their packets had: after the track,
  * before the merge flush, so the splashes and shadows the flush blends still land
@@ -1910,6 +1925,7 @@ void NativeModelDraw_IssueForWalk(void)
 	}
 }
 #endif /* __3DS__ */
+#endif
 
 #else
 

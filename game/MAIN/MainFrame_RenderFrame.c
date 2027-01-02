@@ -133,6 +133,9 @@ void MainFrame_RenderFrame(struct GameTracker *gGT, struct GamepadSystem *gGamep
 	}
 
 	MAINFRAME_PERF_BEGIN(NATIVE_PERF_BUCKET_SETUP_MENU);
+#if defined(CTR_NATIVE) && !defined(__3DS__)
+	NativeMenu_Draw();
+#endif
 	if ((sdata->ptrActiveMenu != 0) || ((gGT->gameMode1 & END_OF_RACE) != 0))
 	{
 		RECTMENU_CollectInput();
@@ -140,7 +143,11 @@ void MainFrame_RenderFrame(struct GameTracker *gGT, struct GamepadSystem *gGamep
 
 	if (sdata->ptrActiveMenu != 0)
 	{
+#if defined(CTR_NATIVE) && !defined(__3DS__)
+		if ((sdata->Loading.stage == LOAD_IDLE) && !NativeMenu_HoldsGameMenu())
+#else
 		if (sdata->Loading.stage == LOAD_IDLE)
+#endif
 		{
 			RECTMENU_ProcessState();
 		}
@@ -351,20 +358,30 @@ void MainFrame_RenderFrame(struct GameTracker *gGT, struct GamepadSystem *gGamep
 	MAINFRAME_LOG_CHECKPOINT("UI");
 #ifdef CTR_NATIVE
 	// 3DS FPS readout (OPTIONS: SHOW FPS), emitted every frame -- menus, loads, pauses, races -- on
-	// the top screen, top centre. The hook returns 0 on PC and whenever the option is off.
+	// the top screen, top centre. The hook returns 0 whenever the option is off.
 	// It goes into the OT head (slot 0, walked last) before anything else is linked there, so it
 	// draws over every menu, the HUD and the checkered flag (which also links into slot 0).
 	{
 		extern int NativeUiMap_FpsOverlayText(char *buf, int bufSize);
-		char fpsStr[16];
+		char fpsStr[32];
 
 		// Not over the pause screenshot (ElimBG): it is a copy of the last
 		// race frame, readout included, so a live one doubled it.
 		if ((sdata->pause_state == 0) && NativeUiMap_FpsOverlayText(&fpsStr[0], (int)sizeof(fpsStr)))
 		{
+#if defined(__3DS__)
 			DecalFont_DrawLineOT(&fpsStr[0], 226, 4, FONT_SMALL, WHITE, (uint32_t *)gGT->otSwapchainDB[gGT->swapchainIndex]);
+#else
+			// With one screen the weapon has the top centre: between the time and it, and with more to say, at the bottom.
+			const int isLong = strlen(fpsStr) > 9;
+
+			DecalFont_DrawLineOT(&fpsStr[0], isLong ? 0x100 : 155, isLong ? 206 : 4, FONT_SMALL, JUSTIFY_CENTER | WHITE, (uint32_t *)gGT->otSwapchainDB[gGT->swapchainIndex]);
+#endif
 		}
 	}
+#if !defined(__3DS__)
+	NativeMenu_DrawHint((uint32_t *)gGT->otSwapchainDB[gGT->swapchainIndex]);
+#endif
 #endif
 
 	if ((gGT->renderFlags & RENDER_FLAG_CHECKERED_FLAG) != 0)

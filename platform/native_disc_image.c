@@ -60,6 +60,8 @@ global_variable char s_nativeDiscImagePath[NATIVE_DISC_IMAGE_PATH_MAX];
 global_variable int s_nativeDiscImageFd[NATIVE_DISC_IMAGE_OWNER_COUNT] = {-1, -1, -1};
 #else
 global_variable FILE *s_nativeDiscImageFile;
+/* The music's own, with its own position: a thread may be reading it (NATIVE_AUDIO_XA_THREAD). */
+global_variable FILE *s_nativeDiscImageAudioFile;
 #endif
 global_variable struct NativeDiscImageFile s_nativeDiscImageRoot;
 global_variable int s_nativeDiscImageAvailable;
@@ -238,6 +240,11 @@ internal void NativeDiscImage_ImageClose(void)
 		fclose(s_nativeDiscImageFile);
 		s_nativeDiscImageFile = NULL;
 	}
+	if (s_nativeDiscImageAudioFile != NULL)
+	{
+		fclose(s_nativeDiscImageAudioFile);
+		s_nativeDiscImageAudioFile = NULL;
+	}
 #endif
 }
 
@@ -262,7 +269,13 @@ internal int NativeDiscImage_ImageOpen(const char *path)
 	return 1;
 #else
 	s_nativeDiscImageFile = fopen(path, "rb");
-	return s_nativeDiscImageFile != NULL;
+	s_nativeDiscImageAudioFile = fopen(path, "rb");
+	if ((s_nativeDiscImageFile == NULL) || (s_nativeDiscImageAudioFile == NULL))
+	{
+		NativeDiscImage_ImageClose();
+		return 0;
+	}
+	return 1;
 #endif
 }
 
@@ -385,7 +398,8 @@ internal int NativeDiscImage_ReadRawRun(u32 lba, u32 count, u8 *raw, int owner)
 		int fd = s_nativeDiscImageFd[((owner > 0) && (owner < NATIVE_DISC_IMAGE_OWNER_COUNT)) ? owner : NATIVE_DISC_IMAGE_OWNER_MAIN];
 		int seekFailed = (lseek(fd, (off_t)offset, SEEK_SET) < 0);
 #else
-		int seekFailed = (fseek(s_nativeDiscImageFile, (long)offset, SEEK_SET) != 0);
+		FILE *file = (owner == NATIVE_DISC_IMAGE_OWNER_AUDIO) ? s_nativeDiscImageAudioFile : s_nativeDiscImageFile;
+		int seekFailed = (fseek(file, (long)offset, SEEK_SET) != 0);
 #endif
 #if CTR_NATIVE_DISC_IO_PROFILE
 		unsigned long long midTick = NativeDiscImage_ProfTick();
@@ -464,7 +478,7 @@ internal int NativeDiscImage_ReadRawRun(u32 lba, u32 count, u8 *raw, int owner)
 			NativePerf_EndScope(NATIVE_PERF_BUCKET_DISC_READ_MAIN);
 		}
 #else
-		readOk = (fread(raw, 1, bytes, s_nativeDiscImageFile) == bytes);
+		readOk = (fread(raw, 1, bytes, file) == bytes);
 #endif
 		if (!readOk)
 		{

@@ -10,7 +10,7 @@ tests = pathlib.Path(__file__).resolve().parent
 root = tests.parents[2]
 with tempfile.TemporaryDirectory(prefix='ctr3d-fps60-test-') as temporary:
     out = pathlib.Path(temporary) / 'fps60-test'
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-DN3DS_PACE_HOST_TEST',
                     '-I' + str(tests / 'fps60_stub'), '-I' + str(root / 'include'), '-I' + str(root / 'platform/n3ds'),
                     str(tests / 'fps60_test.c'), '-o', str(out)], check=True)
     subprocess.run([str(out)], check=True)

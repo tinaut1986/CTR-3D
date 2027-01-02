@@ -2,9 +2,10 @@
 #define DEBUG_ITEMS_H
 
 /*
- * Debug item tools (CTR_INTERNAL, 3DS): give player 1 an item as if picked up
+ * Debug item tools (CTR_INTERNAL): give player 1 an item as if picked up
  * from a crate, or hit player 1 as if by a weapon. The Debug tab's ITEMS page
- * (platform/n3ds/n3ds_bottomui.c) and the dumpreq words `giveitem N` /
+ * (platform/n3ds/n3ds_bottomui.c), the menu's DEBUG page elsewhere
+ * (platform/native_menu.c) and the dumpreq words `giveitem N` /
  * `hititem N` set one of these to an option index; the game thread applies it
  * on its next race frame and resets it to -1 (game/DebugItems.c). Plain ints:
  * the UI side is a libctru TU (short enums), the game side is the unity TU.

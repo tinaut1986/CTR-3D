@@ -28,6 +28,9 @@ struct NativeAssetsHostRange
 };
 
 int NativeAssets_Init(const char *executableBasePath);
+#if defined(__vita__)
+int NativeAssets_UseSharedAssets(const char *baseDir);
+#endif
 const char *NativeAssets_GetBaseDir(void);
 const char *NativeAssets_GetAssetDir(void);
 int NativeAssets_BuildPathStr8(NativeStr8 relativePath, char *dst, size_t dstSize);

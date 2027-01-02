@@ -53,9 +53,35 @@ struct NativeModelResGroup
 // GPU layout of the constant stream: 8 bytes.
 struct NativeModelResConst
 {
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+	// No atlas: the shaders sample PS1 VRAM (native_gl_model.c). 12 bytes.
+	u8 u, v, bright, dither;
+	u8 r, g, b, _pad; // _pad: alpha
+	s16 page, clut;
+#else
 	s16 u, v;
 	u8 r, g, b, _pad;
+#endif
 };
+
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+// NativeModelResGroup.unit there: the texture format, plus this for the opaque texels of a see-through face.
+#define MODELRES_UNIT_OPAQUE_TEXELS 4
+// ... and for a face whose texels all show.
+#define MODELRES_UNIT_SOLID         8
+
+// native_gl_model.c: a vertex/index buffer the CPU writes too, and "these bytes of it changed".
+void *NativeGlModel_Alloc(u32 bytes);
+void NativeGlModel_Free(void *mem);
+void NativeGlModel_Written(const void *p, u32 bytes);
+
+// native_gl_track.c: is the level drawn from GPU buffers? The models go with it.
+int NativeGlTrack_Ready(void);
+
+// native_gl_model.c: the sky dome (native_sky_mesh.c), behind everything.
+void NativeGlModel_DrawSky(const s16 *positions, const struct NativeModelResConst *consts, const u16 *indices, u32 indexCount, const float *qx, const float *qy,
+                           const float *qw, float h);
+#endif
 
 struct NativeModelResMesh
 {

@@ -29,8 +29,15 @@ player's view.
    starts a new round (back to the menu, still connected), twice at most.
 6. A console that says nothing for 12 s, or leaves, ends the round for all.
 
-The game logic runs at 30 fps in a round: the 60 fps logic follows each console's own
-speed.
+## Pace
+
+Races run their logic at 60 Hz on every console, menus at 30. A console that has no time
+to draw 60 pictures a second skips some (`n3ds_framepace.c`), and the race keeps its speed
+on all of them. The pace is not each console's own: the host's pad says it for every
+numbered frame, so all of them change in the same one. When a console says in its pad that
+it does not even keep up by skipping (`NetPlay_NoteWork`, the average work of 64 frames, twice in a row),
+the host takes the round to 30, and tries 60 again after 10 s, then 20, up to 80. With
+30 fps chosen on the host the whole round is at 30.
 
 ## Tests on the PC
 
@@ -43,4 +50,4 @@ Internal build, one process per player:
 
 `a.txt` and `b.txt` must be the same. `--net-sim 30,20,10` adds 30 ms, up to 20 ms
 more at random, and loses 10 % of the packets. The other keys (`row=`, `dirty=`,
-`break=`, `finish=`...) are in the header of `native_mp_test.c`.
+`break=`, `finish=`, `slow=`...) are in the header of `native_mp_test.c`.

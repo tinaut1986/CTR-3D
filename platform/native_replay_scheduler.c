@@ -1412,6 +1412,12 @@ void NativeReplayScheduler_Shutdown(void)
 	s_mode = NATIVE_REPLAY_MODE_NONE;
 }
 
+/* Recording, playing, or about to. */
+int NativeReplayScheduler_IsActive(void)
+{
+	return (s_mode == NATIVE_REPLAY_MODE_PLAYBACK) || (s_mode == NATIVE_REPLAY_MODE_RECORD) || (s_startRequested != 0);
+}
+
 int NativeReplayScheduler_RequestStart(void)
 {
 	if (s_mode == NATIVE_REPLAY_MODE_RECORD)

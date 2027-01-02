@@ -10,6 +10,7 @@ struct GameTracker;
 
 extern int g_lockstep;
 extern u32 g_lockstepSeed;
+extern int g_lockstep60; /* the round's pace: 60 Hz logic wherever the context allows it */
 
 void Lockstep_RaceStart(struct GameTracker *gGT);
 int Lockstep_ElapsedMS(int measured);

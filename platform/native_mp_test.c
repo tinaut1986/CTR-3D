@@ -19,11 +19,20 @@
  *   out=PATH    prefix for the pictures and the sums (OUT.txt)
  *   turbo=1     do not wait for the vblank
  *   jitter=0    1 = burn a random time each frame
+ *   step=1      0 = not in step: the race may run at 60 fps, and so its sums mean nothing
+ *   hit=-1      what hits the first player every 300 race frames (include/platform/debug_items.h)
+ *   gpu=0       1 = wait for the GPU after each frame, to time it (Vita: framebuffer_flush_ms of --perf-dir)
+ *   pause=0     race frame that presses START, and again 60 frames later; 0 = never
+ *   track=1     0 = the track by packets (OpenGL resident builds), and with it the models
+ *   models=1    0 = the models by packets
+ *   sky=1       0 = the sky by packets
  *   net=0       1 = through the network (--net-host / --net-join): frames, shot
  *               and the log count network frames, and the pads go through the
  *               game's own menus: row= picks the mode (0 VS, 1 battle, 2 arcade)
  *   dirty=0     1 = this process comes from another game (settings, unlocks)
  *   break=0     network frame that changes a driver only here: a desync
+ *   slow=0      network frame from which this process says, for 64 frames, that it cannot keep up with 60; outside
+ *               them it says that it can. 0 = what it measures
  *   bye=0       1 = say goodbye when closing
  *
  * OUT.txt has one line every 30 race frames with the sums of Lockstep_Hash;
@@ -32,77 +41,12 @@
 
 int g_nativeTurbo = 0;
 
-#if defined(CTR_INTERNAL) && !defined(__3DS__)
-
-struct NativeMpTest
-{
-	int on, players, view, level, seed, bots, laps, finish, frames, shot, turbo, jitter, net, row, dirty, breakAt, bye, close;
-	int state, menuFrames, raceFrames;
-	char out[200];
-	FILE *log;
-};
-
-global_variable struct NativeMpTest s_mpTest;
-
-internal int NativeMpTest_Value(const char *spec, const char *key, int fallback)
-{
-	const char *p = strstr(spec, key);
-
-	return (p != NULL) ? atoi(p + strlen(key)) : fallback;
-}
-
-void NativeMpTest_ConfigureFromArgs(int argc, char **argv)
-{
-	for (int i = 1; (i + 1) < argc; i++)
-	{
-		const char *spec = argv[i + 1];
-		const char *out;
-
-		if (strcmp(argv[i], "--mp-test") != 0)
-		{
-			continue;
-		}
-		s_mpTest.on = 1;
-		s_mpTest.players = NativeMpTest_Value(spec, "players=", 2);
-		s_mpTest.view = NativeMpTest_Value(spec, "view=", 0);
-		s_mpTest.level = NativeMpTest_Value(spec, "level=", 3);
-		s_mpTest.seed = NativeMpTest_Value(spec, "seed=", 1);
-		s_mpTest.bots = NativeMpTest_Value(spec, "bots=", 0);
-		s_mpTest.laps = NativeMpTest_Value(spec, "laps=", 3);
-		s_mpTest.finish = NativeMpTest_Value(spec, "finish=", 0);
-		s_mpTest.frames = NativeMpTest_Value(spec, "frames=", 3000);
-		s_mpTest.shot = NativeMpTest_Value(spec, "shot=", 600);
-		s_mpTest.turbo = NativeMpTest_Value(spec, "turbo=", 1);
-		s_mpTest.jitter = NativeMpTest_Value(spec, "jitter=", 0);
-		s_mpTest.net = NativeMpTest_Value(spec, "net=", 0);
-		s_mpTest.row = NativeMpTest_Value(spec, "row=", 0);
-		s_mpTest.dirty = NativeMpTest_Value(spec, "dirty=", 0);
-		s_mpTest.breakAt = NativeMpTest_Value(spec, "break=", 0);
-		s_mpTest.bye = NativeMpTest_Value(spec, "bye=", 0);
-		out = strstr(spec, "out=");
-		snprintf(s_mpTest.out, sizeof(s_mpTest.out), "%s", (out != NULL) ? (out + 4) : "mptest");
-		s_mpTest.out[strcspn(s_mpTest.out, ",")] = '\0';
-
-		{
-			char path[220];
-
-			snprintf(path, sizeof(path), "%s.txt", s_mpTest.out);
-			s_mpTest.log = fopen(path, "w");
-		}
-		g_nativeTurbo = s_mpTest.turbo;
-		if (s_mpTest.net)
-		{
-			continue;
-		}
-		g_lockstep = 1;
-		g_lockstepSeed = (u32)s_mpTest.seed;
-		g_ownView = s_mpTest.view;
-	}
-}
+#if defined(CTR_INTERNAL)
+global_variable int s_autoDriveSeed = 1;
 
 internal u32 NativeMpTest_Noise(u32 a, u32 b)
 {
-	u32 h = (a * 2654435761u) ^ (b * 40503u) ^ ((u32)s_mpTest.seed * 97u);
+	u32 h = (a * 2654435761u) ^ (b * 40503u) ^ ((u32)s_autoDriveSeed * 97u);
 
 	h ^= h >> 15;
 	h *= 2246822519u;
@@ -110,11 +54,12 @@ internal u32 NativeMpTest_Noise(u32 a, u32 b)
 }
 
 // PSX pad bits, active low: byte 0 = select/start/d-pad, byte 1 = shoulders/shapes.
-internal void NativeMpTest_Drive(struct GameTracker *gGT, int player, struct PlatformInputPadSnapshot *pad)
+// Follows the respawn points, with some slides and items. Also the consoles' `netauto`.
+void NativeMpTest_Drive(struct GameTracker *gGT, int player, unsigned raceFrame, struct PlatformInputPadSnapshot *pad)
 {
 	struct Driver *d = gGT->drivers[player];
 	struct Level *level = gGT->level1;
-	const u32 frame = (u32)s_mpTest.raceFrames;
+	const u32 frame = raceFrame;
 	u8 held0 = 0;
 	u8 held1 = 0x40; // cross
 
@@ -171,6 +116,96 @@ internal void NativeMpTest_Drive(struct GameTracker *gGT, int player, struct Pla
 
 	pad->buttons[0] = (u8)~held0;
 	pad->buttons[1] = (u8)~held1;
+}
+#endif
+
+#if defined(CTR_INTERNAL) && !defined(__3DS__)
+
+struct NativeMpTest
+{
+	int on, players, view, level, seed, bots, laps, finish, frames, shot, turbo, jitter, net, row, dirty, breakAt, slow, bye, close, pause, hit;
+	int state, menuFrames, raceFrames;
+	char out[200];
+	FILE *log;
+};
+
+global_variable struct NativeMpTest s_mpTest;
+
+internal int NativeMpTest_Value(const char *spec, const char *key, int fallback)
+{
+	const char *p = strstr(spec, key);
+
+	return (p != NULL) ? atoi(p + strlen(key)) : fallback;
+}
+
+void NativeMpTest_ConfigureFromArgs(int argc, char **argv)
+{
+	for (int i = 1; (i + 1) < argc; i++)
+	{
+		const char *spec = argv[i + 1];
+		const char *out;
+
+		if (strcmp(argv[i], "--mp-test") != 0)
+		{
+			continue;
+		}
+		s_mpTest.on = 1;
+		s_mpTest.players = NativeMpTest_Value(spec, "players=", 2);
+		s_mpTest.view = NativeMpTest_Value(spec, "view=", 0);
+		s_mpTest.level = NativeMpTest_Value(spec, "level=", 3);
+		s_mpTest.seed = NativeMpTest_Value(spec, "seed=", 1);
+		s_autoDriveSeed = s_mpTest.seed;
+		s_mpTest.bots = NativeMpTest_Value(spec, "bots=", 0);
+		s_mpTest.laps = NativeMpTest_Value(spec, "laps=", 3);
+		s_mpTest.finish = NativeMpTest_Value(spec, "finish=", 0);
+		s_mpTest.frames = NativeMpTest_Value(spec, "frames=", 3000);
+		s_mpTest.shot = NativeMpTest_Value(spec, "shot=", 600);
+		s_mpTest.turbo = NativeMpTest_Value(spec, "turbo=", 1);
+		s_mpTest.jitter = NativeMpTest_Value(spec, "jitter=", 0);
+		s_mpTest.net = NativeMpTest_Value(spec, "net=", 0);
+		s_mpTest.row = NativeMpTest_Value(spec, "row=", 0);
+		s_mpTest.dirty = NativeMpTest_Value(spec, "dirty=", 0);
+		s_mpTest.breakAt = NativeMpTest_Value(spec, "break=", 0);
+		s_mpTest.slow = NativeMpTest_Value(spec, "slow=", 0);
+		s_mpTest.bye = NativeMpTest_Value(spec, "bye=", 0);
+		s_mpTest.pause = NativeMpTest_Value(spec, "pause=", 0);
+		s_mpTest.hit = NativeMpTest_Value(spec, "hit=", -1);
+		{
+			extern int g_dbg_gpuTime;
+
+			g_dbg_gpuTime = NativeMpTest_Value(spec, "gpu=", 0);
+		}
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+		{
+			extern int g_dbg_trackRender;
+
+			extern int g_dbg_modelRender;
+			extern int g_dbg_skyResident;
+
+			g_dbg_trackRender = NativeMpTest_Value(spec, "track=", 1);
+			g_dbg_modelRender = NativeMpTest_Value(spec, "models=", 1);
+			g_dbg_skyResident = NativeMpTest_Value(spec, "sky=", 1);
+		}
+#endif
+		out = strstr(spec, "out=");
+		snprintf(s_mpTest.out, sizeof(s_mpTest.out), "%s", (out != NULL) ? (out + 4) : "mptest");
+		s_mpTest.out[strcspn(s_mpTest.out, ",")] = '\0';
+
+		{
+			char path[220];
+
+			snprintf(path, sizeof(path), "%s.txt", s_mpTest.out);
+			s_mpTest.log = fopen(path, "w");
+		}
+		g_nativeTurbo = s_mpTest.turbo;
+		if (s_mpTest.net)
+		{
+			continue;
+		}
+		g_lockstep = NativeMpTest_Value(spec, "step=", 1);
+		g_lockstepSeed = (u32)s_mpTest.seed;
+		g_ownView = s_mpTest.view;
+	}
 }
 
 // From race frame `finish` on, one player a second is put at the end of the
@@ -332,6 +367,10 @@ int NativeMpTest_BeginFrame(void)
 	else if ((s_mpTest.state == 1) && (gGT->levelID == s_mpTest.level) && (sdata->Loading.stage == LOAD_IDLE) && (sdata->mainGameState == 3))
 	{
 		s_mpTest.state = 2;
+		if (!g_lockstep)
+		{
+			sdata->ptrActiveMenu = NULL; // the main menu's, that this race did not go through: it keeps the game at 30
+		}
 	}
 
 	if (s_mpTest.state == 2)
@@ -354,7 +393,21 @@ int NativeMpTest_BeginFrame(void)
 				        d->heldItemID, d->driverRank);
 			}
 			fprintf(s_mpTest.log, "\n");
+#ifndef __3DS__
+			int soundMs, mixMs, worstUs, late;
+
+			NativeAudio_TakeMixStats(&soundMs, &mixMs, &worstUs, &late);
+			Platform_Log("[AUDIO] frame=%d sound=%dms mix=%dms worst=%dus late=%d\n", s_mpTest.raceFrames, soundMs, mixMs, worstUs, late);
+#endif
+#ifndef __vita__ /* a write to the card can stop the game for a tenth of a second */
 			fflush(s_mpTest.log);
+#endif
+		}
+		if ((s_mpTest.hit >= 0) && ((s_mpTest.raceFrames % 300) == 299))
+		{
+			extern int g_dbg_hitItem;
+
+			g_dbg_hitItem = s_mpTest.hit;
 		}
 		if ((s_mpTest.shot > 0) && (s_mpTest.raceFrames > 0) && ((s_mpTest.raceFrames % s_mpTest.shot) == 0))
 		{
@@ -362,11 +415,22 @@ int NativeMpTest_BeginFrame(void)
 		}
 		for (int i = 0; i < s_mpTest.players; i++)
 		{
-			NativeMpTest_Drive(gGT, i, &pads[i]);
+			NativeMpTest_Drive(gGT, i, (unsigned)s_mpTest.raceFrames, &pads[i]);
 		}
 		if ((s_mpTest.finish > 0) && (s_mpTest.raceFrames >= s_mpTest.finish))
 		{
 			NativeMpTest_Finish(gGT, pads);
+		}
+		if ((s_mpTest.pause > 0) && (s_mpTest.raceFrames >= s_mpTest.pause) && (s_mpTest.raceFrames <= (s_mpTest.pause + 62)))
+		{
+			const int since = s_mpTest.raceFrames - s_mpTest.pause;
+
+			if (since == 0)
+			{
+				sdata->ptrActiveMenu = NULL; // the main menu's, that this race did not go through
+			}
+			pads[0].buttons[0] = ((since < 2) || (since >= 60)) ? (u8)~0x08 : 0xff;
+			pads[0].buttons[1] = 0xff;
 		}
 		if (s_mpTest.raceFrames++ >= s_mpTest.frames)
 		{
@@ -412,8 +476,17 @@ void NativeMpTest_NetPad(unsigned frame, int player, struct PlatformInputPadSnap
 	else if (sdata->Loading.stage == LOAD_IDLE)
 	{
 		s_mpTest.raceFrames = sdata->frameCounter;
-		NativeMpTest_Drive(gGT, player, pad);
+		NativeMpTest_Drive(gGT, player, (unsigned)s_mpTest.raceFrames, pad);
 	}
+}
+
+int NativeMpTest_NetSlow(unsigned frame, int slow)
+{
+	if (!s_mpTest.net || (s_mpTest.slow <= 0))
+	{
+		return slow;
+	}
+	return (frame >= (unsigned)s_mpTest.slow) && (frame < ((unsigned)s_mpTest.slow + 64u));
 }
 
 // After the pads of a network frame are known, on every process alike.

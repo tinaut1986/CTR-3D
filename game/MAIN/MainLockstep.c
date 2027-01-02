@@ -8,12 +8,15 @@
  *  - Lockstep_RaceStart puts every random generator and frame counter the game
  *    logic reads at a known value, before the level's first init code runs.
  *  - the frame time is fixed (Lockstep_ElapsedMS) instead of measured.
- *  - the 60 fps logic, which follows the console's own speed, stays off.
+ *  - the 60 fps logic follows the round's pace (g_lockstep60, the same on every
+ *    console in the same frame) and not the console's own speed. A console that
+ *    cannot draw that often skips pictures (n3ds_framepace.c).
  * Lockstep_Hash sums the state that must match between consoles.
  */
 
 int g_lockstep = 0;
 u32 g_lockstepSeed = 1;
+int g_lockstep60 = 0;
 
 void Lockstep_RaceStart(struct GameTracker *gGT)
 {
@@ -29,6 +32,7 @@ void Lockstep_RaceStart(struct GameTracker *gGT)
 	sdata->advRng.state1 = 0x493583fe;
 	sdata->frameCounter = 0;
 	gGT->timer = 0;
+	Fps60_Reset();
 	// Left where the frames spent loading took them.
 	gGT->trafficLightsTimer = -960;
 	gGT->elapsedEventTime = 0;
@@ -36,7 +40,7 @@ void Lockstep_RaceStart(struct GameTracker *gGT)
 
 int Lockstep_ElapsedMS(int measured)
 {
-	return g_lockstep ? 0x20 : measured;
+	return !g_lockstep ? measured : (g_fps60 ? 0x10 : 0x20);
 }
 
 static u32 Lockstep_Mix(u32 hash, const void *data, u32 size)

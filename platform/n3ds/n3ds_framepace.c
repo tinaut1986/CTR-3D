@@ -12,6 +12,7 @@
 
 int Platform_GetVBlankCount(void);
 extern int g_dbg_stereo;
+extern int g_lockstep; /* include/ctr_lockstep.h */
 /* n3ds_backend.c: the right eye's last measured cost, *stereo = whether the
  * frame rendered it. */
 unsigned N3DS_FramePaceRightEyeUs(int *stereo);
@@ -79,7 +80,11 @@ int g_dbg_frameCap = 0;
  * the context allows it (interval 1) and the deadline clock skips the draws
  * the console cannot afford, so the picture shows whatever rate the console
  * gives (35, 41, ...) at full game speed. 0: the older 60 / 30 stepping. */
+#if defined(__3DS__) || defined(N3DS_PACE_HOST_TEST)
 int g_dbg_autoSim = 0;
+#else
+int g_dbg_autoSim = 1;
+#endif
 
 static int s_paceVbl = 2;         /* the AUTO cap's current flip interval: 1, 2 or 3 */
 static int s_paceStereoOff = 0;   /* AUTO stereo dropped the right eye */
@@ -124,6 +129,11 @@ static int N3DS_FramePaceAutoVbl(void)
 
 int N3DS_FramePaceFlipVBlanks(void)
 {
+	/* Consoles in step: the pace is the round's, not this console's option. */
+	if (g_lockstep)
+	{
+		return g_fps60Allowed ? 1 : 2;
+	}
 	if (g_dbg_frameCap == 1)
 	{
 		return 2;
@@ -279,7 +289,7 @@ int N3DS_FramePaceNextFlip(void)
 	s_paceWait = interval;
 	/* OFF, menus, loads and cutscenes keep the flat interval: no deadline,
 	 * no skipped draws. */
-	if ((g_dbg_frameCap == 2) || !g_fps60Allowed)
+	if (((g_dbg_frameCap == 2) && !g_lockstep) || !g_fps60Allowed)
 	{
 		s_paceDeadlineOk = 0;
 		s_paceSkipRun = 0;

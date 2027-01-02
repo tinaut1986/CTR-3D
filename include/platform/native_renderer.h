@@ -3,6 +3,26 @@
 
 #include <platform/native_renderer_types.h>
 
+// VRAM a second time, read as the colours that it holds: a palette's entry is its colour, with no table to look it up in.
+// Desktop: only to check the Vita's shaders (-DNATIVE_VRAM_COLOURS=1).
+#ifndef NATIVE_VRAM_COLOURS
+#ifdef __vita__
+#define NATIVE_VRAM_COLOURS 1
+#else
+#define NATIVE_VRAM_COLOURS 0
+#endif
+#endif
+
+// The resident track's textures as colours already (native_gl_track.c): a pixel is one read.
+#define NATIVE_TRACK_ATLAS   NATIVE_VRAM_COLOURS
+#define NATIVE_TRACK_ATLAS_W 1024
+#define NATIVE_TRACK_ATLAS_H 2048
+TextureID NativeRenderer_GetTrackAtlas(void); // 0 = no memory for it
+void NativeRenderer_WriteTrackAtlas(int x, int y, int w, int h, const u16 *texels);
+#define NATIVE_SHADERS_PACKETS 0
+#define NATIVE_SHADERS_TRACK   1
+#define NATIVE_SHADERS_ATLAS   2 // the track's, from its atlas: TF_16_BIT only
+
 int NativeRenderer_InitialiseRender(char *windowName, int width, int height, int fullscreen);
 int NativeRenderer_InitialisePSX(void);
 void NativeRenderer_Shutdown(void);
@@ -12,6 +32,31 @@ void NativeRenderer_EndScene(void);
 void NativeRenderer_UpdateSwapIntervalState(int swapInterval);
 void NativeRenderer_SwapWindow(void);
 void NativeRenderer_StoreFrameBuffer(int x, int y, int w, int h);
+// The picture so far, to be read by 16-bit faces that are drawn on the page they read.
+TextureID NativeRenderer_FeedbackTexture(int x, int y, int w, int h);
+void NativeRenderer_StoreFinishedFrame(int x, int y, int w, int h);
+// This part of VRAM is about to be read or written: finished frames that it lacks go into it now.
+void NativeRenderer_NeedFrameCopies(int x, int y, int w, int h);
+void NativeRenderer_NeedFrameCopiesMasked(int x, int y, int w, int h, int masked);
+int NativeRenderer_WaitingFrameCopies(int x, int y, int w, int h);
+#if NATIVE_VRAM_COLOURS
+TextureID NativeRenderer_FinishedFrameTexture(int x, int y, int w, int h);
+#endif
+
+// Kinds of texels in a rectangle of a texture page.
+#define NATIVE_TEXELS_CLEAR 1 // left out
+#define NATIVE_TEXELS_STP   2 // what a see-through face blends
+#define NATIVE_TEXELS_PLAIN 4
+int NativeRenderer_TexelKinds(int tpage, int clut, int u0, int v0, int u1, int v1);
+u32 NativeRenderer_VRAMVersion(void); // another one after each change
+u32 NativeRenderer_TextureVersion(int tpage, int clut, int u0, int v0, int u1, int v1); // VRAMVersion of its last change
+int NativeRenderer_TexelKindsNow(int tpage, int clut, int u0, int v0, int u1, int v1);
+
+// `discard` alone is two thirds of a frame on the Vita's GPU: only the first kind has it.
+#define NATIVE_SHADER_ANY   0
+#define NATIVE_SHADER_SOLID 1 // no texel of the picture is left out
+#define NATIVE_SHADER_BLEND 2 // what is left out blends as nothing; its depth is written, if any is
+void NativeRenderer_SetShaderKind(int kind);
 void NativeRenderer_PresentVRAMDisplay(void);
 void NativeRenderer_PresentVRAMRect(int x, int y, int w, int h);
 void NativeRenderer_SaveVRAM(const char *outputFileName, int x, int y, int width, int height, int readFromFramebuffer);

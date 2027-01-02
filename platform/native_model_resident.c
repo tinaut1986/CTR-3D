@@ -12,7 +12,16 @@
 
 #include "platform/native_model_resident.h"
 
-#if defined(CTR_NATIVE) && defined(CTR_NATIVE_MODEL_RENDERER) && CTR_NATIVE_MODEL_RENDERER && defined(__3DS__)
+#if defined(CTR_NATIVE) && defined(CTR_NATIVE_MODEL_RENDERER) && CTR_NATIVE_MODEL_RENDERER && (defined(__3DS__) || (defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT))
+
+#if !defined(__3DS__)
+#define N3DS_ModelRes_Alloc(bytes) NativeGlModel_Alloc(bytes)
+#define N3DS_ModelRes_Free(p)      NativeGlModel_Free(p)
+#define N3DS_FlushDcache(p, bytes) NativeGlModel_Written(p, bytes)
+#define N3DS_LinearFreeBytes()     0x7ffffffful
+#define N3DS_GetTickCount()        0ull
+#define N3DS_GetTickFrequency()    1ull
+#endif
 
 int g_dbg_modelResident = 1;
 
@@ -216,6 +225,7 @@ internal int ModelRes_RoundedArea(int u0, int v0, int u1, int v1)
 	return ((u1 - u0 + 7) & ~7) * ((v1 - v0 + 7) & ~7);
 }
 
+#if defined(__3DS__)
 internal int ModelRes_PlaceCell(int w, int h, int *unitOut, int *xOut, int *yOut)
 {
 	int i, best = -1, unit;
@@ -381,6 +391,15 @@ void NativeModelRes_UpdateTextures(void)
 	s_mresCheckedCells = count;
 }
 
+#else
+
+/* The shaders read PS1 VRAM: nothing to decode. */
+void NativeModelRes_UpdateTextures(void)
+{
+}
+
+#endif
+
 /* ------------------------------------------------------------------ meshes */
 
 struct ModelResTri
@@ -492,6 +511,7 @@ internal int ModelRes_Walk(const u32 *commands, const u32 *colors, struct Textur
 	return tris;
 }
 
+#if defined(__3DS__)
 internal int ModelRes_CollectRects(struct ModelResRect *rects, int triCount, int forceBlend)
 {
 	int count = 0, merged, i, j, t;
@@ -596,18 +616,35 @@ internal int ModelRes_CollectRects(struct ModelResRect *rects, int triCount, int
 	return count;
 }
 
-/* Index of the unique vertex with this content, or -1 when there is no room. */
-internal int ModelRes_AddVertex(int *countInOut, u16 stream, u32 color, int u, int v)
+#endif
+
+/* Index of the unique vertex with this content, or -1 when there is no room.
+ * tex: OpenGL only, NULL = untextured. */
+internal int ModelRes_AddVertex(int *countInOut, u16 stream, u32 color, int u, int v, const struct TextureLayout *tex)
 {
 	struct NativeModelResConst c;
 	u32 h;
 
+#if defined(__3DS__)
+	(void)tex;
 	c.u = (s16)u;
 	c.v = (s16)v;
+#else
+	c.u = (u8)u;
+	c.v = (u8)v;
+	c.bright = (tex != NULL) ? 2 : 1;
+	c.dither = 0;
+	c.page = (tex != NULL) ? GetTPageBase(tex->tpage) : 0;
+	c.clut = (tex != NULL) ? (s16)tex->clut : 0;
+#endif
 	c.r = (u8)color;
 	c.g = (u8)(color >> 8);
 	c.b = (u8)(color >> 16);
+#if defined(__3DS__)
 	c._pad = 0;
+#else
+	c._pad = 255;
+#endif
 	h = (stream * 2654435761u) ^ (color * 2246822519u) ^ (((u32)(u16)u << 16 | (u16)v) * 3266489917u);
 	h ^= h >> 15;
 	for (;; h++)
@@ -632,11 +669,16 @@ internal int ModelRes_AddVertex(int *countInOut, u16 stream, u32 color, int u, i
 	}
 }
 
-/* Append a triangle to the group with its state, making one if needed. */
+/* Append a triangle to the group with its state, making one if needed.
+ * cellIndex: the texture's atlas cell; OpenGL: the group's unit. -1 = untextured. */
 internal int ModelRes_AddTriangle(struct NativeModelResMesh *mesh, const struct ModelResTri *tri, int cellIndex, int blend, int *vertCount, int *refCount)
 {
+#if defined(__3DS__)
 	const struct ModelResCell *cell = (cellIndex >= 0) ? &s_mresCells[cellIndex] : NULL;
 	const int unit = (cell != NULL) ? cell->unit : -1;
+#else
+	const int unit = cellIndex;
+#endif
 	const int pass = (blend != 0) ? 1 : 0;
 	int g, k;
 
@@ -669,18 +711,23 @@ internal int ModelRes_AddTriangle(struct NativeModelResMesh *mesh, const struct 
 		const int src = ((tri->cullable == 2) && (k != 0)) ? (3 - k) : k;
 		int u = 0, v = 0, index;
 
-		if (cell != NULL)
+		if (cellIndex >= 0)
 		{
 			const struct TextureLayout *tex = tri->tex;
 			const int tu = (src == 0) ? tex->u0 : (src == 1) ? tex->u1 : tex->u2;
 			const int tv = (src == 0) ? tex->v0 : (src == 1) ? tex->v1 : tex->v2;
 
+#if defined(__3DS__)
 			/* Texel centres in the shader's 1/2048 units: 4 per texel of a 512
 			 * atlas, V counted from the bottom. */
 			u = (4 * (cell->x + tu - cell->srcU)) + 2;
 			v = 2046 - (4 * (cell->y + tv - cell->srcV));
+#else
+			u = tu;
+			v = tv;
+#endif
 		}
-		index = ModelRes_AddVertex(vertCount, tri->stream[src], tri->color[src], u, v);
+		index = ModelRes_AddVertex(vertCount, tri->stream[src], tri->color[src], u, v, (cellIndex >= 0) ? tri->tex : NULL);
 		if (index < 0)
 		{
 			return 0;
@@ -695,7 +742,9 @@ internal int ModelRes_AddTriangle(struct NativeModelResMesh *mesh, const struct 
 
 internal int ModelRes_BuildMesh(struct NativeModelResMesh *mesh)
 {
+#if defined(__3DS__)
 	static struct ModelResRect s_rects[MODELRES_MAX_RECTS];
+#endif
 	struct NativeModelResConst *consts;
 	u16 *indices, *streamIndex;
 	u32 bytes, cursor[MODELRES_MAX_GROUPS], next = 0;
@@ -707,17 +756,54 @@ internal int ModelRes_BuildMesh(struct NativeModelResMesh *mesh)
 	{
 		return 0;
 	}
+#if defined(__3DS__)
 	if (ModelRes_CollectRects(s_rects, tris, mesh->writer != MODELRES_WRITER_NORMAL) < 0)
 	{
 		ModelRes_NoteFull("textures");
 		return 0;
 	}
+#endif
 
 	memset(s_mresVertHash, 0, sizeof(s_mresVertHash));
 	for (t = 0; t < tris; t++)
 	{
 		const struct ModelResTri *tri = &s_mresTris[t];
+#if defined(__3DS__)
 		const struct ModelResRect *r = (tri->tex != NULL) ? &s_rects[tri->rect] : NULL;
+#else
+		struct ModelResRect texRect;
+		const struct ModelResRect *r = NULL;
+
+		if (tri->tex != NULL)
+		{
+			const int format = (int)GetTPageFormat(tri->tex->tpage);
+			const int blended = (mesh->writer != MODELRES_WRITER_NORMAL) || (((tri->tex->tpage >> 5) & 3) != 3);
+
+			texRect.tpage = tri->tex->tpage;
+			texRect.cell = (s16)(format + (blended ? MODELRES_UNIT_OPAQUE_TEXELS : 0));
+			texRect.cellBlend = (s16)(blended ? format : -1);
+#if defined(CTR_NATIVE_GL_RESIDENT) && CTR_NATIVE_GL_RESIDENT
+			if (mesh->writer == MODELRES_WRITER_NORMAL)
+			{
+				/* Only the halves that have texels, and without a discard where every texel shows. */
+				const struct TextureLayout *tex = tri->tex;
+				const int kinds = NativeRenderer_TexelKinds(tex->tpage, tex->clut, MIN(tex->u0, MIN(tex->u1, tex->u2)), MIN(tex->v0, MIN(tex->v1, tex->v2)),
+				                                            MAX(tex->u0, MAX(tex->u1, tex->u2)), MAX(tex->v0, MAX(tex->v1, tex->v2)));
+
+				if (!blended || !(kinds & NATIVE_TEXELS_STP))
+				{
+					texRect.cell = (s16)(format + ((kinds & NATIVE_TEXELS_CLEAR) ? 0 : MODELRES_UNIT_SOLID));
+					texRect.cellBlend = -1;
+				}
+				else if (kinds == NATIVE_TEXELS_STP)
+				{
+					texRect.cellBlend = (s16)(format + MODELRES_UNIT_SOLID);
+				}
+			}
+#endif
+			r = &texRect;
+		}
+#endif
 
 		if ((r == NULL) && (mesh->writer != MODELRES_WRITER_NORMAL))
 		{
