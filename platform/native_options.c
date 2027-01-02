@@ -405,9 +405,29 @@ static struct MenuRow s_optMainRowsScrapbook[] = {
 
 #endif /* __3DS__ */
 
+#ifdef __vita__
+/* The Vita's main menu without a second pad: retail minus VS/BATTLE, whose player
+ * counts would all be locked. Rounds between consoles have their own rows. */
+static struct MenuRow s_onePadRowsBasic[] = {
+    {LNG_ADVENTURE, 0, 1, 0, 0},
+    {LNG_TIME_TRIAL, 0, 2, 1, 1},
+    {LNG_ARCADE, 1, 3, 2, 2},
+    {LNG_HIGH_SCORE, 2, 3, 3, 3},
+    {RECTMENU_STRING_NONE, 0, 0, 0, 0},
+};
+
+static struct MenuRow s_onePadRowsScrapbook[] = {
+    {LNG_ADVENTURE, 0, 1, 0, 0},
+    {LNG_TIME_TRIAL, 0, 2, 1, 1},
+    {LNG_ARCADE, 1, 3, 2, 2},
+    {LNG_HIGH_SCORE, 2, 4, 3, 3},
+    {LNG_SCRAPBOOK, 3, 4, 4, 4},
+    {RECTMENU_STRING_NONE, 0, 0, 0, 0},
+};
+#endif
+
 /* Called every frame by MM_MenuProc_Main after retail's own scrapbook swap, so
- * `rows` is retail's choice for this frame; returning it unchanged keeps PC
- * retail-identical. */
+ * `rows` is retail's choice for this frame, and PC keeps it. */
 struct MenuRow *NativeOptions_MainMenuRows(struct MenuRow *rows)
 {
 	if (NetPlay_InRound())
@@ -424,7 +444,26 @@ struct MenuRow *NativeOptions_MainMenuRows(struct MenuRow *rows)
 
 	return &s_optMainRowsBasic[0];
 #else
-	return rows;
+	/* Retail only ever sets the scrapbook rows, so the basic ones are put back here
+	 * after a round or a pad that left. */
+	const int scrapbook = rows == &D230.rowsMainMenuWithScrapbook[0];
+
+#ifdef __vita__
+	const struct ControllerPacket *second = sdata->gGamepads->gamepad[1].ptrControllerPacket;
+
+	if ((second == NULL) || (second->plugged != PLUGGED))
+	{
+		const int last = scrapbook ? 4 : 3;
+
+		/* a pad unplugged with the cursor on a row that goes away */
+		if (D230.menuMainMenu.rowSelected > last)
+		{
+			D230.menuMainMenu.rowSelected = (s16)last;
+		}
+		return scrapbook ? &s_onePadRowsScrapbook[0] : &s_onePadRowsBasic[0];
+	}
+#endif
+	return scrapbook ? rows : &D230.rowsMainMenuBasic[0];
 #endif
 }
 

@@ -162,10 +162,15 @@ internal s32 NativeInput_NextControllerSlot(s32 slot)
 
 internal void NativeInput_MoveKeyboardOffControllerSlot(s32 slot)
 {
+#ifdef __vita__
+	/* No keyboard here: moved, it would count as one more player, always idle. */
+	(void)slot;
+#else
 	if (s_keyboardControllerSlot == slot)
 	{
 		s_keyboardControllerSlot = NativeInput_NextControllerSlot(s_keyboardControllerSlot);
 	}
+#endif
 }
 
 internal void NativeInput_MakeDisconnectedSnapshot(struct PlatformInputPadSnapshot *snapshot)
@@ -707,6 +712,16 @@ internal void NativeInput_OpenController(SDL_JoystickID instanceId, s32 slot)
 	if (SDL_IsGamepad(instanceId) == 0)
 	{
 		return;
+	}
+
+	/* A pad opened at boot is announced again by its "added" event: one pad must
+	 * not take two slots, or it plays as players 1 and 2 at once. */
+	for (s32 other = 0; other < NATIVE_INPUT_MAX_CONTROLLERS; other++)
+	{
+		if ((s_controllers[other].controller != NULL) && (s_controllers[other].instanceId == instanceId))
+		{
+			return;
+		}
 	}
 
 	controller = &s_controllers[slot];
